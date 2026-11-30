@@ -5,7 +5,7 @@ go 1.27
 replace github.com/netapp/ontap-mcp => ../
 
 require (
-	github.com/carlmjohnson/requests/v2 v2.26.0
+	github.com/carlmjohnson/requests v0.26.3
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/netapp/ontap-mcp v0.0.0
