@@ -114,9 +114,11 @@ func (a *App) ValidateReplication(ctx context.Context, _ *mcp.CallToolRequest, p
 	}
 
 	sourceLIFs, sourceLIFErr := sourceClient.GetInterclusterLIFs(ctx)
-	addCheck(interclusterLIFCheck("source", sourceCanonical, sourceLIFs, sourceLIFErr))
+	sourceNodeCount, sourceNodeErr := sourceClient.GetNodeCount(ctx)
+	addCheck(interclusterLIFCheck("source", sourceCanonical, sourceLIFs, sourceNodeCount, errors.Join(sourceLIFErr, sourceNodeErr)))
 	destinationLIFs, destinationLIFErr := destinationClient.GetInterclusterLIFs(ctx)
-	addCheck(interclusterLIFCheck("destination", destinationCanonical, destinationLIFs, destinationLIFErr))
+	destinationNodeCount, destinationNodeErr := destinationClient.GetNodeCount(ctx)
+	addCheck(interclusterLIFCheck("destination", destinationCanonical, destinationLIFs, destinationNodeCount, errors.Join(destinationLIFErr, destinationNodeErr)))
 
 	sourceRemote, sourceInfoErr := sourceClient.GetClusterInfo(ctx)
 	addCheck(clusterInfoCheck("source", sourceCanonical, sourceRemote, sourceInfoErr))
@@ -183,7 +185,7 @@ func clusterInfoCheck(scope, cluster string, remote ontap.Remote, err error) Rep
 	return check
 }
 
-func interclusterLIFCheck(scope, cluster string, lifs []rest.InterclusterLIF, err error) ReplicationCheck {
+func interclusterLIFCheck(scope, cluster string, lifs []rest.InterclusterLIF, nodeCount int, err error) ReplicationCheck {
 	check := ReplicationCheck{Name: "intercluster_lifs", Scope: scope, Verifiable: err == nil}
 	if err != nil {
 		check.Message = fmt.Sprintf("could not query intercluster LIFs on %s cluster %s: %v", scope, cluster, err)
@@ -193,18 +195,27 @@ func interclusterLIFCheck(scope, cluster string, lifs []rest.InterclusterLIF, er
 		check.Message = fmt.Sprintf("%s cluster %s has no intercluster LIFs", scope, cluster)
 		return check
 	}
-	var unavailable []string
+	var unavailable, lifHomeNodeNames []string
 	for _, lif := range lifs {
 		if !lif.Enabled || !strings.EqualFold(lif.State, "up") {
 			unavailable = append(unavailable, fmt.Sprintf("%s (enabled=%t, state=%s)", lif.Name, lif.Enabled, lif.State))
 		}
+		if !slices.Contains(lifHomeNodeNames, lif.Location.HomeNode.Name) {
+			lifHomeNodeNames = append(lifHomeNodeNames, lif.Location.HomeNode.Name)
+		}
 	}
-	if len(lifs) == len(unavailable) {
+	availableLifs := len(lifs) - len(unavailable)
+	if availableLifs == 0 {
 		check.Message = fmt.Sprintf("%s cluster %s has intercluster LIFs that are not enabled and up: %s", scope, cluster, strings.Join(unavailable, ", "))
 		return check
 	}
+	if len(lifHomeNodeNames) < nodeCount {
+		check.Message = fmt.Sprintf("%s cluster %s hasn't atleast 1 intercluster LIFs at each node", scope, cluster)
+		return check
+	}
+
 	check.Passed = true
-	check.Message = fmt.Sprintf("%s cluster %s has %d enabled and up intercluster LIF(s)", scope, cluster, len(lifs)-len(unavailable))
+	check.Message = fmt.Sprintf("%s cluster %s has %d enabled and up intercluster LIF(s)", scope, cluster, availableLifs)
 	return check
 }
 

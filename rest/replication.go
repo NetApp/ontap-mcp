@@ -14,9 +14,9 @@ type InterclusterLIF struct {
 		Address string `json:"address"`
 	} `json:"ip"`
 	Location struct {
-		Node struct {
+		HomeNode struct {
 			Name string `json:"name"`
-		} `json:"node"`
+		} `json:"home_node"`
 	} `json:"location"`
 }
 
@@ -49,7 +49,7 @@ type SVMPeer struct {
 func (c *Client) GetInterclusterLIFs(ctx context.Context) ([]InterclusterLIF, error) {
 	params := url.Values{}
 	params.Set("services", "intercluster_core")
-	params.Set("fields", "name,enabled,state,ip.address,location.node.name")
+	params.Set("fields", "name,enabled,state,ip.address,location.home_node.name")
 
 	var result struct {
 		Records []InterclusterLIF `json:"records"`
@@ -62,6 +62,22 @@ func (c *Client) GetInterclusterLIFs(ctx context.Context) ([]InterclusterLIF, er
 		return nil, err
 	}
 	return result.Records, nil
+}
+
+func (c *Client) GetNodeCount(ctx context.Context) (int, error) {
+	params := url.Values{}
+
+	var result struct {
+		NumRecords int `json:"num_records"`
+	}
+	raw, err := c.GenericGet(ctx, "/cluster/nodes", params, 0)
+	if err != nil {
+		return 0, err
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return 0, err
+	}
+	return result.NumRecords, nil
 }
 
 func (c *Client) GetClusterPeers(ctx context.Context, peerCluster string) ([]ClusterPeer, error) {

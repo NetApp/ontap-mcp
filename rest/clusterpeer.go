@@ -7,23 +7,35 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/netapp/ontap-mcp/ontap"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+
+	"github.com/netapp/ontap-mcp/ontap"
 )
 
 func (c *Client) CreateClusterPeer(ctx context.Context, destinationClient *Client, sourceCluster, destinationCluster string) error {
 	passphrase := rand.Text()
 
 	// Step1: fetch inter cluster LIFs of source cluster
-	sourceLIFs, err := c.fetchInterClusterLIFs(ctx, sourceCluster)
+	sourceNodeCount, sourceNodeErr := c.GetNodeCount(ctx)
+	if sourceNodeErr != nil {
+		return sourceNodeErr
+	}
+
+	sourceLIFs, err := c.fetchInterClusterLIFs(ctx, sourceCluster, sourceNodeCount)
 	if err != nil {
 		return err
 	}
 
 	// Step2: fetch inter cluster LIFs of destination cluster
-	destinationLIFs, err := destinationClient.fetchInterClusterLIFs(ctx, destinationCluster)
+	destinationNodeCount, destinationNodeErr := destinationClient.GetNodeCount(ctx)
+	if destinationNodeErr != nil {
+		return destinationNodeErr
+	}
+
+	destinationLIFs, err := destinationClient.fetchInterClusterLIFs(ctx, destinationCluster, destinationNodeCount)
 	if err != nil {
 		return err
 	}
@@ -48,7 +60,7 @@ func (c *Client) CreateClusterPeer(ctx context.Context, destinationClient *Clien
 	return nil
 }
 
-func (c *Client) fetchInterClusterLIFs(ctx context.Context, cluster string) ([]string, error) {
+func (c *Client) fetchInterClusterLIFs(ctx context.Context, cluster string, nodeCount int) ([]string, error) {
 	var (
 		statusCode int
 		icls       []string
@@ -60,7 +72,7 @@ func (c *Client) fetchInterClusterLIFs(ctx context.Context, cluster string) ([]s
 	// Filter inter cluster LIFs which are up and running.
 	params.Set("enabled", "true")
 	params.Set("state", "up")
-	params.Set("fields", "ip.address")
+	params.Set("fields", "ip.address,location.home_node.name")
 	params.Set("services", "intercluster_core")
 
 	builder := c.baseRequestBuilder(`/api/network/ip/interfaces`, &statusCode, responseHeaders).
@@ -75,8 +87,16 @@ func (c *Client) fetchInterClusterLIFs(ctx context.Context, cluster string) ([]s
 		return []string{}, fmt.Errorf("failed to find up and running intercluster LIFS for cluster=%s because it does not exist", cluster)
 	}
 
+	var lifHomeNodeNames []string
 	for _, lifData := range icl.Records {
 		icls = append(icls, lifData.IP.Address)
+		if !slices.Contains(lifHomeNodeNames, lifData.Location.HomeNode.Name) {
+			lifHomeNodeNames = append(lifHomeNodeNames, lifData.Location.HomeNode.Name)
+		}
+	}
+
+	if len(lifHomeNodeNames) < nodeCount {
+		return []string{}, fmt.Errorf("failed to find at least 1 intercluster LIFS for cluster=%s because it does not exist", cluster)
 	}
 
 	return icls, nil

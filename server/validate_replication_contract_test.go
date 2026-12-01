@@ -17,7 +17,7 @@ func TestValidateReplicationContract(t *testing.T) {
 		destinationONTAP   = "destination-ontap"
 		sourceSVM          = "source-svm"
 		destinationSVM     = "destination-svm"
-		lifFields          = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.node.name&max_records=500&services=intercluster_core"
+		lifFields          = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.home_node.name&max_records=500&services=intercluster_core"
 		clusterPeerFields  = "fields=name%2Cuuid%2Cstatus&max_records=500&remote.name="
 		svmPeerFields      = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name="
 	)
@@ -31,7 +31,12 @@ func TestValidateReplicationContract(t *testing.T) {
 	interclusterLIFs := exchange{
 		method: http.MethodGet,
 		path:   "/api/network/ip/interfaces?" + lifFields,
-		resp:   `{"num_records":1,"records":[{"name":"icl1","enabled":true,"state":"up"}]}`,
+		resp:   `{"num_records":1,"records":[{"name":"icl1","enabled":true,"state":"up","location":{"home_node":{"name":"node1"}}}]}`,
+	}
+	clusterNodes := exchange{
+		method: http.MethodGet,
+		path:   "/api/cluster/nodes?max_records=500",
+		resp:   `{"num_records":1,"records":[{}]}`,
 	}
 	clusterPeer := func(name string) exchange {
 		return exchange{
@@ -51,12 +56,14 @@ func TestValidateReplicationContract(t *testing.T) {
 	scripts := map[string][]exchange{
 		sourceCluster: {
 			interclusterLIFs,
+			clusterNodes,
 			clusterInfo(sourceONTAPName, 16, 1),
 			clusterPeer(destinationONTAP),
 			svmPeer(sourceSVM, destinationONTAP, destinationSVM),
 		},
 		destinationCluster: {
 			interclusterLIFs,
+			clusterNodes,
 			clusterInfo(destinationONTAP, 15, 1),
 			clusterPeer(sourceONTAPName),
 			svmPeer(destinationSVM, sourceONTAPName, sourceSVM),
@@ -64,10 +71,10 @@ func TestValidateReplicationContract(t *testing.T) {
 	}
 	cs := newMultiClusterSession(t, "multiplex", scripts)
 	text, isErr := callTool(t, cs, "validate_replication", map[string]any{
-		"source_cluster":      sourceCluster,
-		"destination_cluster": destinationCluster,
-		"source_svm":          sourceSVM,
-		"destination_svm":     destinationSVM,
+		"source_cluster_name":      sourceCluster,
+		"destination_cluster_name": destinationCluster,
+		"source_svm":               sourceSVM,
+		"destination_svm":          destinationSVM,
 	})
 	assert.False(t, isErr)
 
@@ -92,8 +99,8 @@ func TestValidateReplicationContractRejectsSameCluster(t *testing.T) {
 		contractCluster: {},
 	})
 	text, isErr := callTool(t, cs, "validate_replication", map[string]any{
-		"source_cluster":      contractCluster,
-		"destination_cluster": contractCluster,
+		"source_cluster_name":      contractCluster,
+		"destination_cluster_name": contractCluster,
 	})
 	assert.True(t, isErr)
 	assert.Contains(t, text, "must be different")
