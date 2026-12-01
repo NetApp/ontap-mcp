@@ -87,7 +87,7 @@ func TestValidateReplicationContract(t *testing.T) {
 	}
 }
 
-func TestValidateReplicationContractRejectsSameCluster(t *testing.T) {
+func TestValidateReplicationContractRequiresEndpointsForSameCluster(t *testing.T) {
 	cs := newMultiClusterSession(t, "multiplex", map[string][]exchange{
 		contractCluster: {},
 	})
@@ -96,5 +96,5 @@ func TestValidateReplicationContractRejectsSameCluster(t *testing.T) {
 		"destination_cluster": contractCluster,
 	})
 	assert.True(t, isErr)
-	assert.Contains(t, text, "must be different")
+	assert.Contains(t, text, "requires source_svm/destination_svm or source.path/destination.path")
 }

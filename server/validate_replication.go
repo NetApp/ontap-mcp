@@ -36,6 +36,10 @@ type validateReplicationArgs struct {
 	destinationCluster string
 	sourceSVM          string
 	destinationSVM     string
+	sourceVolume       string
+	destinationVolume  string
+	policyName         string
+	checkSVMPeer       bool
 }
 
 func newValidateReplication(p tool.ValidateReplicationParams) (validateReplicationArgs, error) {
@@ -44,6 +48,7 @@ func newValidateReplication(p tool.ValidateReplicationParams) (validateReplicati
 		destinationCluster: strings.TrimSpace(p.DestinationCluster),
 		sourceSVM:          strings.TrimSpace(p.SourceSVM),
 		destinationSVM:     strings.TrimSpace(p.DestinationSVM),
+		policyName:         strings.TrimSpace(p.PolicyName),
 	}
 	if args.sourceCluster == "" {
 		return validateReplicationArgs{}, errors.New("source_cluster is required")
@@ -51,13 +56,54 @@ func newValidateReplication(p tool.ValidateReplicationParams) (validateReplicati
 	if args.destinationCluster == "" {
 		return validateReplicationArgs{}, errors.New("destination_cluster is required")
 	}
-	if strings.EqualFold(args.sourceCluster, args.destinationCluster) {
-		return validateReplicationArgs{}, errors.New("source_cluster and destination_cluster must be different")
-	}
 	if (args.sourceSVM == "") != (args.destinationSVM == "") {
 		return validateReplicationArgs{}, errors.New("source_svm and destination_svm must be provided together")
 	}
+	sourcePath := strings.TrimSpace(p.SourcePath)
+	destinationPath := strings.TrimSpace(p.DestinationPath)
+	if (sourcePath == "") != (destinationPath == "") {
+		return validateReplicationArgs{}, errors.New("source.path and destination.path must be provided together")
+	}
+	if sourcePath != "" {
+		sourceSVM, sourceVolume, err := parseReplicationPath(sourcePath, "source.path")
+		if err != nil {
+			return validateReplicationArgs{}, err
+		}
+		destinationSVM, destinationVolume, err := parseReplicationPath(destinationPath, "destination.path")
+		if err != nil {
+			return validateReplicationArgs{}, err
+		}
+		if args.sourceSVM != "" && (!strings.EqualFold(args.sourceSVM, sourceSVM) || !strings.EqualFold(args.destinationSVM, destinationSVM)) {
+			return validateReplicationArgs{}, errors.New("source_svm and destination_svm must match their endpoint paths")
+		}
+		args.sourceSVM = sourceSVM
+		args.destinationSVM = destinationSVM
+		args.sourceVolume = sourceVolume
+		args.destinationVolume = destinationVolume
+	}
+	args.checkSVMPeer = args.sourceSVM != "" &&
+		(strings.EqualFold(args.sourceCluster, args.destinationCluster) &&
+			!strings.EqualFold(args.sourceSVM, args.destinationSVM) ||
+			strings.TrimSpace(p.SourceSVM) != "" && !strings.EqualFold(args.sourceCluster, args.destinationCluster))
+	if strings.EqualFold(args.sourceCluster, args.destinationCluster) &&
+		args.sourceSVM == "" && args.sourceVolume == "" {
+		return validateReplicationArgs{}, errors.New("same-cluster validation requires source_svm/destination_svm or source.path/destination.path")
+	}
 	return args, nil
+}
+
+func parseReplicationPath(path, field string) (string, string, error) {
+	svm, volume, found := strings.Cut(path, ":")
+	if !found || strings.TrimSpace(svm) == "" || strings.TrimSpace(volume) == "" || strings.Contains(volume, ":") {
+		return "", "", fmt.Errorf("%s must use the format <svm>:<volume>", field)
+	}
+	return strings.TrimSpace(svm), strings.TrimSpace(volume), nil
+}
+
+type replicationPreflight struct {
+	response          ValidateReplicationResponse
+	sourceClusterName string
+	existing          *rest.ReplicationRelationship
 }
 
 func (a *App) ValidateReplication(ctx context.Context, _ *mcp.CallToolRequest, p tool.ValidateReplicationParams) (*mcp.CallToolResult, ValidateReplicationResponse, error) {
@@ -77,12 +123,11 @@ func (a *App) ValidateReplication(ctx context.Context, _ *mcp.CallToolRequest, p
 		err := fmt.Errorf("cluster %s not found", args.destinationCluster)
 		return errorResult(err), empty, err
 	}
-	if sourceCanonical == destinationCanonical {
-		err := errors.New("source_cluster and destination_cluster must be different")
-		return errorResult(err), empty, err
-	}
 
 	lockedClusters := []string{sourceCanonical, destinationCanonical}
+	if sourceCanonical == destinationCanonical {
+		lockedClusters = lockedClusters[:1]
+	}
 	sort.Strings(lockedClusters)
 	sourceClient, err := a.getClient(sourceCanonical)
 	if err != nil {
@@ -102,58 +147,109 @@ func (a *App) ValidateReplication(ctx context.Context, _ *mcp.CallToolRequest, p
 		}
 	}()
 
-	response := ValidateReplicationResponse{
-		Checks:               make([]ReplicationCheck, 0, 9),
-		MissingPrerequisites: []string{},
+	preflight := a.checkReplication(ctx, args, sourceCanonical, destinationCanonical, sourceClient, destinationClient)
+	return nil, preflight.response, nil
+}
+
+func (a *App) checkReplication(
+	ctx context.Context,
+	args validateReplicationArgs,
+	sourceCanonical, destinationCanonical string,
+	sourceClient, destinationClient *rest.Client,
+) replicationPreflight {
+	out := replicationPreflight{
+		response: ValidateReplicationResponse{
+			Checks:               make([]ReplicationCheck, 0, 12),
+			MissingPrerequisites: []string{},
+		},
 	}
 	addCheck := func(check ReplicationCheck) {
-		response.Checks = append(response.Checks, check)
+		out.response.Checks = append(out.response.Checks, check)
 		if !check.Passed {
-			response.MissingPrerequisites = append(response.MissingPrerequisites, check.Message)
+			out.response.MissingPrerequisites = append(out.response.MissingPrerequisites, check.Message)
 		}
 	}
 
-	sourceLIFs, sourceLIFErr := sourceClient.GetInterclusterLIFs(ctx)
-	addCheck(interclusterLIFCheck("source", sourceCanonical, sourceLIFs, sourceLIFErr))
-	destinationLIFs, destinationLIFErr := destinationClient.GetInterclusterLIFs(ctx)
-	addCheck(interclusterLIFCheck("destination", destinationCanonical, destinationLIFs, destinationLIFErr))
+	sameCluster := sourceCanonical == destinationCanonical
+	var sourceRemote, destinationRemote ontap.Remote
+	var sourceInfoErr, destinationInfoErr error
+	if sameCluster {
+		sourceRemote, sourceInfoErr = sourceClient.GetClusterInfo(ctx)
+		destinationRemote, destinationInfoErr = sourceRemote, sourceInfoErr
+		out.sourceClusterName = sourceRemote.Name
+		addCheck(clusterInfoCheck("cluster", sourceCanonical, sourceRemote, sourceInfoErr))
+		addCheck(ReplicationCheck{
+			Name:       "cluster_topology",
+			Scope:      "same_cluster",
+			Passed:     true,
+			Verifiable: true,
+			Message:    "source and destination are on the same cluster; intercluster LIF and cluster-peer checks are not required",
+		})
+	} else {
+		sourceLIFs, sourceLIFErr := sourceClient.GetInterclusterLIFs(ctx)
+		addCheck(interclusterLIFCheck("source", sourceCanonical, sourceLIFs, sourceLIFErr))
+		destinationLIFs, destinationLIFErr := destinationClient.GetInterclusterLIFs(ctx)
+		addCheck(interclusterLIFCheck("destination", destinationCanonical, destinationLIFs, destinationLIFErr))
 
-	sourceRemote, sourceInfoErr := sourceClient.GetClusterInfo(ctx)
-	addCheck(clusterInfoCheck("source", sourceCanonical, sourceRemote, sourceInfoErr))
-	destinationRemote, destinationInfoErr := destinationClient.GetClusterInfo(ctx)
-	addCheck(clusterInfoCheck("destination", destinationCanonical, destinationRemote, destinationInfoErr))
+		sourceRemote, sourceInfoErr = sourceClient.GetClusterInfo(ctx)
+		addCheck(clusterInfoCheck("source", sourceCanonical, sourceRemote, sourceInfoErr))
+		destinationRemote, destinationInfoErr = destinationClient.GetClusterInfo(ctx)
+		addCheck(clusterInfoCheck("destination", destinationCanonical, destinationRemote, destinationInfoErr))
+		out.sourceClusterName = sourceRemote.Name
 
-	sourcePeerName := destinationRemote.Name
-	if sourcePeerName == "" {
-		sourcePeerName = destinationCanonical
+		sourcePeerName := destinationRemote.Name
+		if sourcePeerName == "" {
+			sourcePeerName = destinationCanonical
+		}
+		destinationPeerName := sourceRemote.Name
+		if destinationPeerName == "" {
+			destinationPeerName = sourceCanonical
+		}
+		sourcePeers, sourcePeerErr := sourceClient.GetClusterPeers(ctx, sourcePeerName)
+		addCheck(clusterPeerCheck("source", sourceCanonical, sourcePeerName, sourcePeers, sourcePeerErr))
+		destinationPeers, destinationPeerErr := destinationClient.GetClusterPeers(ctx, destinationPeerName)
+		addCheck(clusterPeerCheck("destination", destinationCanonical, destinationPeerName, destinationPeers, destinationPeerErr))
 	}
-	destinationPeerName := sourceRemote.Name
-	if destinationPeerName == "" {
-		destinationPeerName = sourceCanonical
-	}
-	sourcePeers, sourcePeerErr := sourceClient.GetClusterPeers(ctx, sourcePeerName)
-	addCheck(clusterPeerCheck("source", sourceCanonical, sourcePeerName, sourcePeers, sourcePeerErr))
-	destinationPeers, destinationPeerErr := destinationClient.GetClusterPeers(ctx, destinationPeerName)
-	addCheck(clusterPeerCheck("destination", destinationCanonical, destinationPeerName, destinationPeers, destinationPeerErr))
 
-	if args.sourceSVM != "" {
-		sourceSVMPeers, sourceSVMPeerErr := sourceClient.GetSVMPeers(ctx, args.sourceSVM, sourcePeerName, args.destinationSVM)
+	if args.checkSVMPeer {
+		sourcePeerCluster := destinationRemote.Name
+		destinationPeerCluster := sourceRemote.Name
+		if sameCluster {
+			sourcePeerCluster = sourceRemote.Name
+			destinationPeerCluster = sourceRemote.Name
+		}
+		if sourcePeerCluster == "" {
+			sourcePeerCluster = destinationCanonical
+		}
+		if destinationPeerCluster == "" {
+			destinationPeerCluster = sourceCanonical
+		}
+		sourceSVMPeers, sourceSVMPeerErr := sourceClient.GetSVMPeers(ctx, args.sourceSVM, sourcePeerCluster, args.destinationSVM)
 		addCheck(svmPeerCheck("source", sourceCanonical, args.sourceSVM, args.destinationSVM, sourceSVMPeers, sourceSVMPeerErr))
-		destinationSVMPeers, destinationSVMPeerErr := destinationClient.GetSVMPeers(ctx, args.destinationSVM, destinationPeerName, args.sourceSVM)
+		destinationSVMPeers, destinationSVMPeerErr := destinationClient.GetSVMPeers(ctx, args.destinationSVM, destinationPeerCluster, args.sourceSVM)
 		addCheck(svmPeerCheck("destination", destinationCanonical, args.destinationSVM, args.sourceSVM, destinationSVMPeers, destinationSVMPeerErr))
 	}
 
-	if sourceInfoErr != nil || destinationInfoErr != nil {
+	switch {
+	case sameCluster:
+		addCheck(ReplicationCheck{
+			Name:       "version_compatibility",
+			Scope:      "same_cluster",
+			Passed:     true,
+			Verifiable: true,
+			Message:    "source and destination share the same ONTAP cluster; intercluster version compatibility is not applicable",
+		})
+	case sourceInfoErr != nil || destinationInfoErr != nil:
 		addCheck(ReplicationCheck{
 			Name:       "version_compatibility",
 			Scope:      "source_to_destination",
 			Verifiable: false,
 			Message:    "asynchronous XDP version compatibility could not be verified because cluster version information is unavailable",
 		})
-	} else {
+	default:
 		compatibility := checkXDPCompatibility(sourceRemote, destinationRemote)
-		response.SourceVersion = compatibility.SourceRelease
-		response.DestinationVersion = compatibility.DestinationRelease
+		out.response.SourceVersion = compatibility.SourceRelease
+		out.response.DestinationVersion = compatibility.DestinationRelease
 		addCheck(ReplicationCheck{
 			Name:       "version_compatibility",
 			Scope:      "source_to_destination",
@@ -163,19 +259,145 @@ func (a *App) ValidateReplication(ctx context.Context, _ *mcp.CallToolRequest, p
 		})
 	}
 
-	response.CanReplicate = len(response.MissingPrerequisites) == 0
-	if response.CanReplicate {
-		response.Message = "All prerequisites are satisfied; intercluster replication is possible."
-	} else {
-		response.Message = "Intercluster replication prerequisites are not satisfied: " + strings.Join(response.MissingPrerequisites, "; ")
+	var sourceVolume rest.ReplicationVolume
+	var sourceVolumeFound bool
+	if args.sourceVolume != "" {
+		var queryErr error
+		sourceVolume, sourceVolumeFound, queryErr = sourceClient.FindReplicationVolume(ctx, args.sourceSVM, args.sourceVolume)
+		check := ReplicationCheck{Name: "source_volume", Scope: "source", Verifiable: queryErr == nil}
+		switch {
+		case queryErr != nil:
+			check.Message = fmt.Sprintf("could not verify source volume %s:%s: %v", args.sourceSVM, args.sourceVolume, queryErr)
+		case !sourceVolumeFound:
+			check.Message = fmt.Sprintf("source volume %s:%s was not found", args.sourceSVM, args.sourceVolume)
+		case sourceVolume.State == "" || sourceVolume.Type == "":
+			check.Verifiable = false
+			check.Message = fmt.Sprintf("source volume %s:%s did not include its state or type", args.sourceSVM, args.sourceVolume)
+		case !strings.EqualFold(sourceVolume.State, "online"):
+			check.Message = fmt.Sprintf("source volume %s:%s is not online (state=%s)", args.sourceSVM, args.sourceVolume, sourceVolume.State)
+		case !strings.EqualFold(sourceVolume.Type, "rw") && !strings.EqualFold(sourceVolume.Type, "dp"):
+			check.Message = fmt.Sprintf("source volume %s:%s has an unsupported replication source type %q", args.sourceSVM, args.sourceVolume, sourceVolume.Type)
+		case sourceVolume.Size <= 0:
+			check.Verifiable = false
+			check.Message = fmt.Sprintf("source volume %s:%s has no verifiable size", args.sourceSVM, args.sourceVolume)
+		default:
+			check.Passed = true
+			check.Message = fmt.Sprintf("source volume %s:%s exists, is online, and has a replication-capable type", args.sourceSVM, args.sourceVolume)
+		}
+		addCheck(check)
 	}
-	return nil, response, nil
+	if args.destinationVolume != "" {
+		destinationVolume, found, queryErr := destinationClient.FindReplicationVolume(ctx, args.destinationSVM, args.destinationVolume)
+		check := ReplicationCheck{Name: "destination_volume", Scope: "destination", Verifiable: queryErr == nil}
+		switch {
+		case queryErr != nil:
+			check.Message = fmt.Sprintf("could not verify destination volume %s:%s: %v", args.destinationSVM, args.destinationVolume, queryErr)
+		case !found:
+			check.Message = fmt.Sprintf("destination volume %s:%s was not found", args.destinationSVM, args.destinationVolume)
+		case destinationVolume.State == "" || destinationVolume.Type == "":
+			check.Verifiable = false
+			check.Message = fmt.Sprintf("destination volume %s:%s did not include its state or type", args.destinationSVM, args.destinationVolume)
+		case !strings.EqualFold(destinationVolume.State, "online"):
+			check.Message = fmt.Sprintf("destination volume %s:%s is not online (state=%s)", args.destinationSVM, args.destinationVolume, destinationVolume.State)
+		case !strings.EqualFold(destinationVolume.Type, "dp"):
+			check.Message = fmt.Sprintf("destination volume %s:%s is not a data-protection volume (type=%s)", args.destinationSVM, args.destinationVolume, destinationVolume.Type)
+		case destinationVolume.Size <= 0:
+			check.Verifiable = false
+			check.Message = fmt.Sprintf("destination volume %s:%s has no verifiable size", args.destinationSVM, args.destinationVolume)
+		case sourceVolumeFound && destinationVolume.Size < sourceVolume.Size:
+			check.Message = fmt.Sprintf("destination volume %s:%s is smaller than the source volume (%d < %d bytes)", args.destinationSVM, args.destinationVolume, destinationVolume.Size, sourceVolume.Size)
+		default:
+			check.Passed = true
+			check.Message = fmt.Sprintf("destination volume %s:%s exists, is online, and is a suitable data-protection volume", args.destinationSVM, args.destinationVolume)
+		}
+		addCheck(check)
+
+		relationship, found, queryErr := destinationClient.FindReplicationRelationship(ctx, args.destinationSVM+":"+args.destinationVolume)
+		check = ReplicationCheck{Name: "existing_relationship", Scope: "destination", Verifiable: queryErr == nil}
+		switch {
+		case queryErr != nil:
+			check.Message = fmt.Sprintf("could not verify existing SnapMirror relationship for %s:%s: %v", args.destinationSVM, args.destinationVolume, queryErr)
+		case !found:
+			check.Passed = true
+			check.Message = "no existing SnapMirror relationship uses the requested destination"
+		default:
+			out.existing = &relationship
+			expectedSource := args.sourceSVM + ":" + args.sourceVolume
+			expectedDestination := args.destinationSVM + ":" + args.destinationVolume
+			if relationship.Source.Path == "" || relationship.Destination.Path == "" ||
+				args.policyName != "" && relationship.Policy.Name == "" {
+				check.Verifiable = false
+				check.Message = "the existing SnapMirror relationship response omitted source, destination, or policy details needed for comparison"
+			}
+			sourceMatches := strings.EqualFold(relationship.Source.Path, expectedSource)
+			destinationMatches := strings.EqualFold(relationship.Destination.Path, expectedDestination)
+			clusterMatches := true
+			if !sameCluster {
+				clusterMatches = relationship.Source.Cluster.Name != "" && out.sourceClusterName != "" &&
+					strings.EqualFold(relationship.Source.Cluster.Name, out.sourceClusterName)
+				if !clusterMatches && (relationship.Source.Cluster.Name == "" || out.sourceClusterName == "") {
+					check.Verifiable = false
+					check.Message = "could not verify whether the existing SnapMirror relationship uses the requested remote source cluster"
+				}
+			} else if relationship.Source.Cluster.Name != "" && out.sourceClusterName != "" {
+				clusterMatches = strings.EqualFold(relationship.Source.Cluster.Name, out.sourceClusterName)
+			}
+			policyMatches := args.policyName == "" || strings.EqualFold(relationship.Policy.Name, args.policyName)
+			if check.Verifiable {
+				if sourceMatches && destinationMatches && clusterMatches && policyMatches {
+					check.Passed = true
+					check.Message = "a matching SnapMirror relationship already exists for the requested source, destination, and policy"
+				} else {
+					check.Message = fmt.Sprintf("destination %s:%s already has a conflicting SnapMirror relationship (source=%s, destination=%s, source_cluster=%s, policy=%s)", args.destinationSVM, args.destinationVolume, relationship.Source.Path, relationship.Destination.Path, relationship.Source.Cluster.Name, relationship.Policy.Name)
+				}
+			}
+		}
+		addCheck(check)
+	}
+
+	if args.policyName != "" {
+		policy, found, queryErr := destinationClient.FindReplicationPolicy(ctx, args.policyName)
+		check := ReplicationCheck{Name: "snapmirror_policy", Scope: "destination", Verifiable: queryErr == nil}
+		switch {
+		case queryErr != nil:
+			check.Message = fmt.Sprintf("could not verify SnapMirror policy %q on destination cluster %s: %v", args.policyName, destinationCanonical, queryErr)
+		case !found:
+			check.Message = fmt.Sprintf("SnapMirror policy %q was not found on destination cluster %s", args.policyName, destinationCanonical)
+		case policy.Type == "":
+			check.Verifiable = false
+			check.Message = fmt.Sprintf("SnapMirror policy %q did not include its type", args.policyName)
+		case !strings.EqualFold(policy.Type, "async"):
+			if sameCluster {
+				check.Passed = true
+				check.Message = fmt.Sprintf("SnapMirror policy %q exists on destination cluster %s (type=%s)", args.policyName, destinationCanonical, policy.Type)
+			} else {
+				check.Message = fmt.Sprintf("SnapMirror policy %q has type %q; validate_replication only verifies asynchronous XDP replication", args.policyName, policy.Type)
+			}
+		default:
+			check.Passed = true
+			check.Message = fmt.Sprintf("asynchronous SnapMirror policy %q exists on destination cluster %s", args.policyName, destinationCanonical)
+		}
+		addCheck(check)
+	}
+
+	out.response.CanReplicate = len(out.response.MissingPrerequisites) == 0
+	if out.response.CanReplicate {
+		out.response.Message = "All prerequisites are satisfied; SnapMirror replication is possible."
+	} else {
+		out.response.Message = "SnapMirror replication prerequisites are not satisfied: " + strings.Join(out.response.MissingPrerequisites, "; ")
+	}
+	return out
 }
 
 func clusterInfoCheck(scope, cluster string, remote ontap.Remote, err error) ReplicationCheck {
 	check := ReplicationCheck{Name: "cluster_info", Scope: scope, Verifiable: err == nil}
 	if err != nil {
 		check.Message = fmt.Sprintf("could not query cluster information for %s cluster %s: %v", scope, cluster, err)
+		return check
+	}
+	if strings.TrimSpace(remote.Name) == "" {
+		check.Verifiable = false
+		check.Message = fmt.Sprintf("cluster information for %s cluster %s did not include its ONTAP cluster name", scope, cluster)
 		return check
 	}
 	check.Passed = true

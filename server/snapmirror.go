@@ -4,30 +4,90 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/netapp/ontap-mcp/rest"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/netapp/ontap-mcp/ontap"
+	"github.com/netapp/ontap-mcp/rest"
 	"github.com/netapp/ontap-mcp/tool"
 )
 
 func (a *App) CreateSnapMirror(ctx context.Context, _ *mcp.CallToolRequest, parameters tool.SnapMirrorCreate) (*mcp.CallToolResult, any, error) {
-	if !a.locks.TryLock(parameters.Cluster) {
-		return errorResult(fmt.Errorf("another write operation is in progress on cluster %s, please try again", parameters.Cluster)), nil, nil
-	}
-	defer a.locks.Unlock(parameters.Cluster)
-
-	rel, err := newCreateSnapMirror(parameters)
+	rel, err := newCreateSnapMirror(parameters, "")
 	if err != nil {
 		return nil, nil, err
 	}
 
-	client, err := a.getClient(parameters.Cluster)
-	if err != nil {
+	destinationCanonical, ok := a.resolveCluster(parameters.DestinationCluster)
+	if !ok {
+		err := fmt.Errorf("destination cluster %s not found", parameters.DestinationCluster)
+		return errorResult(err), nil, err
+	}
+	sourceCluster := strings.TrimSpace(parameters.SourceCluster)
+	if sourceCluster == "" {
+		sourceCluster = parameters.DestinationCluster
+	}
+	sourceCanonical, ok := a.resolveCluster(sourceCluster)
+	if !ok {
+		err := fmt.Errorf("source cluster %s not found", sourceCluster)
 		return errorResult(err), nil, err
 	}
 
-	if err := client.CreateSnapMirror(ctx, rel); err != nil {
+	if sourceCanonical != destinationCanonical {
+		a.locks.RLock(sourceCanonical)
+		defer a.locks.RUnlock(sourceCanonical)
+	}
+	if !a.locks.TryLock(destinationCanonical) {
+		return errorResult(fmt.Errorf("another write operation is in progress on destination cluster %s, please try again", parameters.DestinationCluster)), nil, nil
+	}
+	defer a.locks.Unlock(destinationCanonical)
+
+	sourceClient, err := a.getClient(sourceCanonical)
+	if err != nil {
+		return errorResult(err), nil, err
+	}
+	destinationClient, err := a.getClient(destinationCanonical)
+	if err != nil {
+		return errorResult(err), nil, err
+	}
+	sourceSVM, _, err := parseReplicationPath(parameters.SourcePath, "source.path")
+	if err != nil {
+		return errorResult(err), nil, err
+	}
+	destinationSVM, _, err := parseReplicationPath(parameters.DestinationPath, "destination.path")
+	if err != nil {
+		return errorResult(err), nil, err
+	}
+	preflightArgs, err := newValidateReplication(tool.ValidateReplicationParams{
+		SourceCluster:      sourceCanonical,
+		DestinationCluster: destinationCanonical,
+		SourcePath:         parameters.SourcePath,
+		DestinationPath:    parameters.DestinationPath,
+		PolicyName:         parameters.PolicyName,
+	})
+	if err != nil {
+		return errorResult(err), nil, err
+	}
+	preflightArgs.sourceSVM = sourceSVM
+	preflightArgs.destinationSVM = destinationSVM
+	preflightArgs.checkSVMPeer = sourceCanonical == destinationCanonical && !strings.EqualFold(sourceSVM, destinationSVM)
+	preflight := a.checkReplication(ctx, preflightArgs, sourceCanonical, destinationCanonical, sourceClient, destinationClient)
+	if !preflight.response.CanReplicate {
+		message := fmt.Errorf("SnapMirror preflight failed: %s", preflight.response.Message)
+		return errorResult(message), preflight.response, nil
+	}
+	if preflight.existing != nil {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: "A matching SnapMirror relationship already exists"},
+			},
+		}, preflight.response, nil
+	}
+	if sourceCanonical != destinationCanonical {
+		rel.Source.Cluster = ontap.NameAndUUID{Name: preflight.sourceClusterName}
+	}
+
+	if err := destinationClient.CreateSnapMirror(ctx, rel); err != nil {
 		return errorResult(err), nil, err
 	}
 
@@ -35,7 +95,7 @@ func (a *App) CreateSnapMirror(ctx context.Context, _ *mcp.CallToolRequest, para
 		Content: []mcp.Content{
 			&mcp.TextContent{Text: "SnapMirror relationship created successfully"},
 		},
-	}, nil, nil
+	}, preflight.response, nil
 }
 
 func (a *App) UpdateSnapMirror(ctx context.Context, _ *mcp.CallToolRequest, parameters tool.SnapMirror) (*mcp.CallToolResult, any, error) {
@@ -291,7 +351,7 @@ func (a *App) ResyncSnapMirror(ctx context.Context, _ *mcp.CallToolRequest, para
 	return a.updateSnapMirror(ctx, client, parameters.DestinationPath, rel, "SnapMirror relationship resynced successfully")
 }
 
-func newCreateSnapMirror(in tool.SnapMirrorCreate) (ontap.SnapMirrorRelationship, error) {
+func newCreateSnapMirror(in tool.SnapMirrorCreate, sourceClusterName string) (ontap.SnapMirrorRelationship, error) {
 	if in.SourcePath == "" {
 		return ontap.SnapMirrorRelationship{}, errors.New("source.path is required")
 	}
@@ -302,8 +362,12 @@ func newCreateSnapMirror(in tool.SnapMirrorCreate) (ontap.SnapMirrorRelationship
 		return ontap.SnapMirrorRelationship{}, errors.New("policy_name is required")
 	}
 
+	source := ontap.SnapMirrorEndpoint{Path: in.SourcePath}
+	if sourceClusterName != "" {
+		source.Cluster = ontap.NameAndUUID{Name: sourceClusterName}
+	}
 	return ontap.SnapMirrorRelationship{
-		Source:      ontap.SnapMirrorEndpoint{Path: in.SourcePath},
+		Source:      source,
 		Destination: ontap.SnapMirrorEndpoint{Path: in.DestinationPath},
 		Policy:      ontap.NameAndUUID{Name: in.PolicyName},
 	}, nil

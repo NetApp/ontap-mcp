@@ -87,6 +87,8 @@ To respond with `application/json` instead of `text/event-stream` (e.g. behind g
 
 The `update_snapmirror`, `delete_snapmirror`, `initialize_snapmirror`, `break_snapmirror`, and `resync_snapmirror` tools are available in `legacy` or `both` mode. In the default `multiplex` mode, use `modify_snapmirror` for these relationship operations. The `abort_snapmirror_transfer` tool only aborts an active transfer.
 
+For replication across clusters or SVMs, call `validate_replication` first with both endpoint paths and the destination policy. Continue to `create_snapmirror` only when `can_replicate` is true. `create_snapmirror` repeats the read-only checks before creating; set `source_cluster_name` to a registered cluster when the source is remote. Cross-cluster remote-source relationships require cluster peering, but not SVM peering.
+
 ## SVM Management
 
 - `create_svm`
