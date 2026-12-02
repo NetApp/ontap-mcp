@@ -24,8 +24,8 @@ func TestNewValidateReplication(t *testing.T) {
 		params  tool.ValidateReplicationParams
 		wantErr string
 	}{
-		{name: "missing source", params: tool.ValidateReplicationParams{DestinationCluster: "b"}, wantErr: "source_cluster is required"},
-		{name: "missing destination", params: tool.ValidateReplicationParams{SourceCluster: "a"}, wantErr: "destination_cluster is required"},
+		{name: "missing source", params: tool.ValidateReplicationParams{DestinationCluster: "b"}, wantErr: "source_cluster_name is required"},
+		{name: "missing destination", params: tool.ValidateReplicationParams{SourceCluster: "a"}, wantErr: "destination_cluster_name is required"},
 		{name: "same cluster", params: tool.ValidateReplicationParams{SourceCluster: "A", DestinationCluster: "a"}, wantErr: "must be different"},
 		{name: "only source SVM", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourceSVM: "svm-a"}, wantErr: "must be provided together"},
 		{name: "only destination SVM", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", DestinationSVM: "svm-b"}, wantErr: "must be provided together"},

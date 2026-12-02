@@ -46,13 +46,13 @@ func newValidateReplication(p tool.ValidateReplicationParams) (validateReplicati
 		destinationSVM:     strings.TrimSpace(p.DestinationSVM),
 	}
 	if args.sourceCluster == "" {
-		return validateReplicationArgs{}, errors.New("source_cluster is required")
+		return validateReplicationArgs{}, errors.New("source_cluster_name is required")
 	}
 	if args.destinationCluster == "" {
-		return validateReplicationArgs{}, errors.New("destination_cluster is required")
+		return validateReplicationArgs{}, errors.New("destination_cluster_name is required")
 	}
 	if strings.EqualFold(args.sourceCluster, args.destinationCluster) {
-		return validateReplicationArgs{}, errors.New("source_cluster and destination_cluster must be different")
+		return validateReplicationArgs{}, errors.New("source_cluster_name and destination_cluster_name must be different")
 	}
 	if (args.sourceSVM == "") != (args.destinationSVM == "") {
 		return validateReplicationArgs{}, errors.New("source_svm and destination_svm must be provided together")
@@ -78,7 +78,7 @@ func (a *App) ValidateReplication(ctx context.Context, _ *mcp.CallToolRequest, p
 		return errorResult(err), empty, err
 	}
 	if sourceCanonical == destinationCanonical {
-		err := errors.New("source_cluster and destination_cluster must be different")
+		err := errors.New("source_cluster_name and destination_cluster_name must be different")
 		return errorResult(err), empty, err
 	}
 
@@ -199,6 +199,7 @@ func interclusterLIFCheck(scope, cluster string, lifs []rest.InterclusterLIF, no
 	for _, lif := range lifs {
 		if !lif.Enabled || !strings.EqualFold(lif.State, "up") {
 			unavailable = append(unavailable, fmt.Sprintf("%s (enabled=%t, state=%s)", lif.Name, lif.Enabled, lif.State))
+			continue
 		}
 		if !slices.Contains(lifHomeNodeNames, lif.Location.HomeNode.Name) {
 			lifHomeNodeNames = append(lifHomeNodeNames, lif.Location.HomeNode.Name)
@@ -215,7 +216,12 @@ func interclusterLIFCheck(scope, cluster string, lifs []rest.InterclusterLIF, no
 	}
 
 	check.Passed = true
-	check.Message = fmt.Sprintf("%s cluster %s has %d enabled and up intercluster LIF(s)", scope, cluster, availableLifs)
+	check.Message = fmt.Sprintf("%s cluster %s has enabled and up intercluster LIFs on only %d of %d node(s); every node needs at least one enabled and up intercluster LIF, otherwise volumes on that node cannot be replicated",
+		scope, cluster, len(lifHomeNodeNames), nodeCount)
+	if len(unavailable) > 0 {
+		check.Message += "; LIFs not enabled and up: " + strings.Join(unavailable, ", ")
+	}
+
 	return check
 }
 

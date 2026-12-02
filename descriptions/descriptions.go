@@ -68,7 +68,7 @@ Units:
 
 const ValidateReplication = `Validate whether two registered ONTAP clusters satisfy the prerequisites for asynchronous volume SnapMirror (XDP) replication.
 This is a read-only diagnostic tool and makes only GET requests. It never creates or modifies LIFs, cluster peers, SVM peers, or SnapMirror relationships.
-source_cluster and destination_cluster are required. source_svm and destination_svm are optional, but must be supplied together. When SVMs are supplied, they are used only to validate the reciprocal SVM peer relationship.
+source_cluster_name and destination_cluster_name are required. source_svm and destination_svm are optional, but must be supplied together. When SVMs are supplied, they are used only to validate the reciprocal SVM peer relationship.
 The tool checks intercluster LIF availability on both clusters, reciprocal cluster peering, optional reciprocal SVM peering, and source-to-destination ONTAP version compatibility using the bundled NetApp asynchronous XDP compatibility matrix. It returns all missing or unverifiable prerequisites in one response.`
 
 const CreateQoSPolicy = `Create a QoS policy on a cluster by cluster name.`
