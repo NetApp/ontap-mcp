@@ -150,8 +150,8 @@ type SnapshotPolicyScheduleModify struct {
 }
 
 type SnapshotPolicyScheduleUpdate struct {
-	Count           int    `json:"count,omitzero" jsonschema:"number of snapshots to keep for this schedule"`
-	SnapmirrorLabel string `json:"snapmirror_label,omitzero" jsonschema:"SnapMirror label for this schedule"`
+	Count           int    `json:"count,omitzero" jsonschema:"number of snapshots to keep for the schedule attached to snapshot policy"`
+	SnapmirrorLabel string `json:"snapmirror_label,omitzero" jsonschema:"SnapMirror label for the schedule attached to snapshot policy"`
 }
 
 type Snapshot struct {
