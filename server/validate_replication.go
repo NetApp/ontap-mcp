@@ -210,18 +210,21 @@ func interclusterLIFCheck(scope, cluster string, lifs []rest.InterclusterLIF, no
 		check.Message = fmt.Sprintf("%s cluster %s has intercluster LIFs that are not enabled and up: %s", scope, cluster, strings.Join(unavailable, ", "))
 		return check
 	}
+
 	if len(lifHomeNodeNames) < nodeCount {
-		check.Message = fmt.Sprintf("%s cluster %s hasn't atleast 1 intercluster LIFs at each node", scope, cluster)
+		check.Message = fmt.Sprintf("%s cluster %s has enabled and up intercluster LIFs on only %d of %d node(s); every node needs at least one enabled and up intercluster LIF, otherwise volumes on that node cannot be replicated",
+			scope, cluster, len(lifHomeNodeNames), nodeCount)
+		if len(unavailable) > 0 {
+			check.Message += "; LIFs not enabled and up: " + strings.Join(unavailable, ", ")
+		}
 		return check
 	}
 
 	check.Passed = true
-	check.Message = fmt.Sprintf("%s cluster %s has enabled and up intercluster LIFs on only %d of %d node(s); every node needs at least one enabled and up intercluster LIF, otherwise volumes on that node cannot be replicated",
-		scope, cluster, len(lifHomeNodeNames), nodeCount)
+	check.Message = fmt.Sprintf("%s cluster %s has an enabled and up intercluster LIF on all %d node(s)", scope, cluster, nodeCount)
 	if len(unavailable) > 0 {
-		check.Message += "; LIFs not enabled and up: " + strings.Join(unavailable, ", ")
+		check.Message += "; other LIFs on those nodes are not enabled and up: " + strings.Join(unavailable, ", ")
 	}
-
 	return check
 }
 
