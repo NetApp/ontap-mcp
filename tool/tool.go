@@ -146,12 +146,12 @@ type SnapshotPolicyScheduleModify struct {
 	SVM                          string                       `json:"svm_name" jsonschema:"SVM name"`
 	PolicyName                   string                       `json:"policy_name" jsonschema:"snapshot policy name"`
 	ScheduleName                 string                       `json:"schedule_name" jsonschema:"name of the schedule"`
-	SnapshotPolicyScheduleUpdate SnapshotPolicyScheduleUpdate `json:"snapshot_policy_schedule_update,omitzero" jsonschema:"update snapshot policy schedule operation"`
+	SnapshotPolicyScheduleUpdate SnapshotPolicyScheduleUpdate `json:"snapshot_policy_schedule_update,omitzero" jsonschema:"update snapshot policy schedule field of count and snapmirror_label here, not at the top level"`
 }
 
 type SnapshotPolicyScheduleUpdate struct {
-	Count           int    `json:"count,omitzero" jsonschema:"number of snapshots to keep for this schedule"`
-	SnapmirrorLabel string `json:"snapmirror_label,omitzero" jsonschema:"SnapMirror label for this schedule"`
+	Count           int    `json:"count,omitzero" jsonschema:"number of snapshots to keep for the schedule attached to snapshot policy inside snapshot_policy_schedule_update"`
+	SnapmirrorLabel string `json:"snapmirror_label,omitzero" jsonschema:"SnapMirror label for the schedule attached to snapshot policy inside snapshot_policy_schedule_update"`
 }
 
 type Snapshot struct {
@@ -633,7 +633,7 @@ type SnapMirrorUpdate struct {
 
 type OntapGetParams struct {
 	Cluster    string            `json:"cluster_name" jsonschema:"cluster name, from list_registered_clusters"`
-	Fields     string            `json:"fields,omitzero" jsonschema:"comma-separated dot-notation fields to return, e.g. \"name,svm.name,space.size\" — use space.* to expand all space sub-fields"`
+	Fields     string            `json:"fields,omitzero" jsonschema:"a single comma-separated string, not an array, of dot-notation fields to return, e.g. \"name,svm.name,space.size\" — use space.* to expand all space sub-fields"`
 	Path       string            `json:"path" jsonschema:"ONTAP REST API path without /api prefix. May be a collection (e.g. /storage/volumes) or a resource template (e.g. /storage/volumes/{uuid})"`
 	PathParams map[string]string `json:"path_params,omitzero" jsonschema:"values for path placeholders when the path contains {param} segments, e.g. {\"volume.uuid\":\"abc-123\"}. Get the UUID first from the collection endpoint."`
 	Filters    map[string]string `json:"filters,omitzero" jsonschema:"filter key-value pairs using ONTAP query syntax as JSON object, e.g. {\"svm.name\":\"vs1\",\"state\":\"online\"}"`
@@ -641,7 +641,7 @@ type OntapGetParams struct {
 }
 
 type ListEndpointsParams struct {
-	Match string `json:"match,omitzero" jsonschema:"optional substring or regex to filter endpoint paths and summaries; omit to return all"`
+	Match string `json:"match,omitzero" jsonschema:"optional substring or keyword to filter endpoint paths and summaries; omit to return all"`
 }
 
 type SearchEndpointsParams struct {
