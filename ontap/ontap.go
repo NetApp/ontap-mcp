@@ -458,7 +458,8 @@ type LunMap struct {
 }
 
 type SnapMirrorEndpoint struct {
-	Path string `json:"path,omitzero" jsonschema:"SnapMirror endpoint path in the format 'svm:volume'"`
+	Path    string      `json:"path,omitzero" jsonschema:"SnapMirror endpoint path in the format 'svm:volume'"`
+	Cluster NameAndUUID `json:"cluster,omitzero"`
 }
 
 type SnapMirrorRelationship struct {

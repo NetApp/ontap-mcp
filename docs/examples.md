@@ -402,9 +402,21 @@ FlexGroup create is for Unified NAS (AFF/FAS) only. Classic ASA rejects FlexGrou
 
 ### Manage SnapMirror Relationships
 
-**Create a SnapMirror relationship**
+**Create a SnapMirror relationship within same cluster and same svm**
 
-- On the umeng-aff300-05-06 cluster, create a snapmirror relationship from source svm srsvm and source volume srvol to destination svm dtsvm and destination volume dtvol with policy name XDPDefault
+- Create a snapmirror relationship from source volume payroll to destination volume workDst in svm EmpSVM in cluster SiteA with policy name XDPDefault
+
+- <span class="key">Expected Response</span>: SnapMirror relationship created successfully
+
+**Create a SnapMirror relationship within same cluster and different svm (svm peered)**
+
+- Create a snapmirror relationship from source volume payroll in source svm FinSVM to destination volume empDataDst in destination svm EmpSVM in cluster SiteA with policy name XDPDefault
+
+- <span class="key">Expected Response</span>: SnapMirror relationship created successfully
+
+**Create a SnapMirror relationship within different cluster (cluster peered)**
+
+- Create a snapmirror relationship from source volume payroll in source svm FinSVM cluster SiteA to destination volume payrollDst in destination svm FinBkSVM cluster SiteDR with policy name XDPDefault
 
 - <span class="key">Expected Response</span>: SnapMirror relationship created successfully
 

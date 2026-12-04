@@ -43,7 +43,7 @@ func TestSnapMirrorContract(t *testing.T) {
 		}
 		return args
 	}
-	createArgs := map[string]any{"cluster_name": contractCluster, "source.path": srcPath, "destination.path": dstPath, "policy_name": "Asynchronous"}
+	createArgs := map[string]any{"destination_cluster_name": contractCluster, "source.path": srcPath, "destination.path": dstPath, "policy_name": "Asynchronous"}
 	createBody := `{"source":{"path":"srsvm:srvol"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}`
 	transferArgs := map[string]any{"cluster_name": contractCluster, "destination.path": dstPath}
 
@@ -60,20 +60,20 @@ func TestSnapMirrorContract(t *testing.T) {
 			name: "create posts source, destination and policy",
 			tool: "create_snapmirror",
 			args: createArgs,
-			ontap: []exchange{
+			ontap: append(snapMirrorCreatePreflight(), []exchange{
 				{method: http.MethodPost, path: "/api/snapmirror/relationships", body: createBody, status: http.StatusAccepted, resp: accepted},
 				jobDone,
-			},
+			}...),
 			wantText: "SnapMirror relationship created successfully",
 		},
 		{
 			name: "create surfaces ONTAP error message",
 			tool: "create_snapmirror",
 			args: createArgs,
-			ontap: []exchange{
+			ontap: append(snapMirrorCreatePreflight(), []exchange{
 				{method: http.MethodPost, path: "/api/snapmirror/relationships", body: createBody, status: http.StatusBadRequest,
 					resp: `{"error":{"message":"Destination volume \"dtvol\" must be of type DP.","code":"13303812"}}`},
-			},
+			}...),
 			wantText: `message: Destination volume "dtvol" must be of type DP. code: 13303812`,
 			wantErr:  true,
 		},
@@ -81,39 +81,39 @@ func TestSnapMirrorContract(t *testing.T) {
 			name: "create surfaces async job failure",
 			tool: "create_snapmirror",
 			args: createArgs,
-			ontap: []exchange{
+			ontap: append(snapMirrorCreatePreflight(), []exchange{
 				{method: http.MethodPost, path: "/api/snapmirror/relationships", body: createBody, status: http.StatusAccepted, resp: accepted},
 				jobFailed("Policy Asynchronous not found", "13303825"),
-			},
+			}...),
 			wantText: "job failed code=13303825 msg=Policy Asynchronous not found",
 			wantErr:  true,
 		},
 		{
 			name:     "create without source path sends nothing",
 			tool:     "create_snapmirror",
-			args:     map[string]any{"cluster_name": contractCluster, "source.path": "", "destination.path": dstPath, "policy_name": "Asynchronous"},
+			args:     map[string]any{"destination_cluster_name": contractCluster, "source.path": "", "destination.path": dstPath, "policy_name": "Asynchronous"},
 			wantText: "source.path is required",
 			wantErr:  true,
 		},
 		{
 			name:     "create without destination path sends nothing",
 			tool:     "create_snapmirror",
-			args:     map[string]any{"cluster_name": contractCluster, "source.path": srcPath, "destination.path": "", "policy_name": "Asynchronous"},
+			args:     map[string]any{"destination_cluster_name": contractCluster, "source.path": srcPath, "destination.path": "", "policy_name": "Asynchronous"},
 			wantText: "destination.path is required",
 			wantErr:  true,
 		},
 		{
 			name:     "create without policy sends nothing",
 			tool:     "create_snapmirror",
-			args:     map[string]any{"cluster_name": contractCluster, "source.path": srcPath, "destination.path": dstPath, "policy_name": ""},
+			args:     map[string]any{"destination_cluster_name": contractCluster, "source.path": srcPath, "destination.path": dstPath, "policy_name": ""},
 			wantText: "policy_name is required",
 			wantErr:  true,
 		},
 		{
 			name:     "create on unknown cluster sends nothing",
 			tool:     "create_snapmirror",
-			args:     map[string]any{"cluster_name": "nope", "source.path": srcPath, "destination.path": dstPath, "policy_name": "Asynchronous"},
-			wantText: "cluster nope not found",
+			args:     map[string]any{"destination_cluster_name": "nope", "source.path": srcPath, "destination.path": dstPath, "policy_name": "Asynchronous"},
+			wantText: "destination cluster nope not found",
 			wantErr:  true,
 		},
 
@@ -408,5 +408,168 @@ func TestSnapMirrorContract(t *testing.T) {
 				t.Errorf("tool output %q does not contain %q", text, tt.wantText)
 			}
 		})
+	}
+}
+
+func snapMirrorCreatePreflight(relationshipResponse ...string) []exchange {
+	const (
+		clusterName = "/api/cluster?fields=*"
+		svmFields   = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name=contract-cluster&peer.svm.name="
+		volFields   = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cnas.path&max_records=2&name="
+	)
+	relationshipResult := `{"records":[],"num_records":0}`
+	if len(relationshipResponse) > 0 {
+		relationshipResult = relationshipResponse[0]
+	}
+	return []exchange{
+		{method: http.MethodGet, path: clusterName, resp: `{"name":"contract-cluster","version":{"generation":9,"major":9,"minor":15}}`},
+		{method: http.MethodGet, path: "/api/svm/peers?" + svmFields + "dtsvm&svm.name=srsvm", resp: `{"records":[{"uuid":"src-peer","state":"peered","applications":["snapmirror"]}],"num_records":1}`},
+		{method: http.MethodGet, path: "/api/svm/peers?" + svmFields + "srsvm&svm.name=dtsvm", resp: `{"records":[{"uuid":"dst-peer","state":"peered","applications":["snapmirror"]}],"num_records":1}`},
+		{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=srsvm", resp: `{"records":[{"name":"srsvm"}],"num_records":1}`},
+		{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=dtsvm", resp: `{"records":[{"name":"dtsvm"}],"num_records":1}`},
+		{method: http.MethodGet, path: "/api/storage/volumes?" + volFields + "srvol&svm.name=srsvm", resp: `{"records":[{"uuid":"src-vol","name":"srvol","type":"rw","state":"online","size":100,"svm":{"name":"srsvm"}}],"num_records":1}`},
+		{method: http.MethodGet, path: "/api/storage/volumes?" + volFields + "dtvol&svm.name=dtsvm", resp: `{"records":[{"uuid":"dst-vol","name":"dtvol","type":"dp","state":"online","size":100,"svm":{"name":"dtsvm"}}],"num_records":1}`},
+		{method: http.MethodGet, path: "/api/snapmirror/relationships?destination.path=dtsvm%3Adtvol&fields=uuid%2Cstate%2Csource.path%2Csource.cluster.name%2Cdestination.path%2Cpolicy.name&max_records=2", resp: relationshipResult},
+		{method: http.MethodGet, path: "/api/snapmirror/policies?fields=name%2Ctype&max_records=2&name=Asynchronous", resp: `{"records":[{"name":"Asynchronous","type":"async"}],"num_records":1}`},
+	}
+}
+
+func TestCreateSnapMirrorRemoteClusterPreflight(t *testing.T) {
+	cs := newMultiClusterSession(t, "multiplex", remoteSnapMirrorScripts(true, true, true, true))
+	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+		"destination_cluster_name": "destination",
+		"source_cluster_name":      "source",
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, "SnapMirror relationship created successfully")
+}
+
+func TestCreateSnapMirrorBlocksWhenClusterPeerIsMissing(t *testing.T) {
+	cs := newMultiClusterSession(t, "multiplex", remoteSnapMirrorScripts(false, true, true, true))
+	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+		"destination_cluster_name": "destination",
+		"source_cluster_name":      "source",
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.True(t, isErr)
+	assert.Contains(t, text, "SnapMirror preflight failed")
+	assert.Contains(t, text, "no cluster peer relationship")
+}
+
+func TestCreateSnapMirrorBlocksWhenSVMPeerIsMissing(t *testing.T) {
+	cs := newMultiClusterSession(t, "multiplex", remoteSnapMirrorScripts(true, true, false, true))
+	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+		"destination_cluster_name": "destination",
+		"source_cluster_name":      "source",
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.True(t, isErr)
+	assert.Contains(t, text, "SnapMirror preflight failed")
+	assert.Contains(t, text, "no SVM peer relationship")
+}
+
+func TestCreateSnapMirrorReusesMatchingRelationship(t *testing.T) {
+	relationship := `{"records":[{"uuid":"relationship-1","state":"snapmirrored","source":{"path":"srsvm:srvol"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}],"num_records":1}`
+	cs := newMultiClusterSession(t, "multiplex", map[string][]exchange{
+		contractCluster: snapMirrorCreatePreflight(relationship),
+	})
+	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+		"destination_cluster_name": contractCluster,
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, "matching SnapMirror relationship already exists")
+}
+
+func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable, sourceSVMPeerAvailable, destinationSVMPeerAvailable bool) map[string][]exchange {
+	const lifFields = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.home_node.name&max_records=500&services=intercluster_core"
+	const clusterPeerFields = "fields=name%2Cuuid%2Cstatus&max_records=500&remote.name="
+	const svmPeerFields = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name="
+	const volumeFields = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cnas.path&max_records=2&name="
+	lifs := exchange{method: http.MethodGet, path: "/api/network/ip/interfaces?" + lifFields,
+		resp: `{"records":[{"name":"icl1","enabled":true,"state":"up","location":{"home_node":{"name":"node1"}}}],"num_records":1}`}
+	nodeCount := exchange{method: http.MethodGet, path: "/api/cluster/nodes?max_records=500", resp: `{"num_records":1}`}
+	sourceCluster := exchange{method: http.MethodGet, path: "/api/cluster?fields=*",
+		resp: `{"name":"source-ontap","version":{"generation":9,"major":16,"minor":1}}`}
+	destinationCluster := exchange{method: http.MethodGet, path: "/api/cluster?fields=*",
+		resp: `{"name":"destination-ontap","version":{"generation":9,"major":15,"minor":1}}`}
+	sourcePeer := exchange{method: http.MethodGet, path: "/api/cluster/peers?" + clusterPeerFields + "destination-ontap",
+		resp: `{"records":[{"name":"destination-ontap","uuid":"peer-1","status":{"state":"available"}}],"num_records":1}`}
+	destinationPeer := exchange{method: http.MethodGet, path: "/api/cluster/peers?" + clusterPeerFields + "source-ontap",
+		resp: `{"records":[{"name":"source-ontap","uuid":"peer-2","status":{"state":"available"}}],"num_records":1}`}
+	sourceSVMPeer := exchange{method: http.MethodGet, path: "/api/svm/peers?" + svmPeerFields + "destination-ontap&peer.svm.name=dtsvm&svm.name=srsvm",
+		resp: `{"records":[{"uuid":"src-svm-peer","state":"peered","applications":["snapmirror"]}],"num_records":1}`}
+	destinationSVMPeer := exchange{method: http.MethodGet, path: "/api/svm/peers?" + svmPeerFields + "source-ontap&peer.svm.name=srsvm&svm.name=dtsvm",
+		resp: `{"records":[{"uuid":"dst-svm-peer","state":"peered","applications":["snapmirror"]}],"num_records":1}`}
+	sourceSVM := exchange{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=srsvm",
+		resp: `{"records":[{"name":"srsvm"}],"num_records":1}`}
+	destinationSVM := exchange{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=dtsvm",
+		resp: `{"records":[{"name":"dtsvm"}],"num_records":1}`}
+	if !sourcePeerAvailable {
+		sourcePeer.resp = `{"records":[],"num_records":0}`
+	}
+	if !destinationPeerAvailable {
+		destinationPeer.resp = `{"records":[],"num_records":0}`
+	}
+	if !sourceSVMPeerAvailable {
+		sourceSVMPeer.resp = `{"records":[],"num_records":0}`
+	}
+	if !destinationSVMPeerAvailable {
+		destinationSVMPeer.resp = `{"records":[],"num_records":0}`
+	}
+	sourceVolume := exchange{method: http.MethodGet,
+		path: "/api/storage/volumes?" + volumeFields + "srvol&svm.name=srsvm",
+		resp: `{"records":[{"uuid":"src-vol","name":"srvol","type":"rw","state":"online","size":100,"svm":{"name":"srsvm"}}],"num_records":1}`,
+	}
+	destinationVolume := exchange{method: http.MethodGet,
+		path: "/api/storage/volumes?" + volumeFields + "dtvol&svm.name=dtsvm",
+		resp: `{"records":[{"uuid":"dst-vol","name":"dtvol","type":"dp","state":"online","size":100,"svm":{"name":"dtsvm"}}],"num_records":1}`,
+	}
+	relationships := exchange{method: http.MethodGet,
+		path: "/api/snapmirror/relationships?destination.path=dtsvm%3Adtvol&fields=uuid%2Cstate%2Csource.path%2Csource.cluster.name%2Cdestination.path%2Cpolicy.name&max_records=2",
+		resp: `{"records":[],"num_records":0}`,
+	}
+	policy := exchange{method: http.MethodGet,
+		path: "/api/snapmirror/policies?fields=name%2Ctype&max_records=2&name=Asynchronous",
+		resp: `{"records":[{"name":"Asynchronous","type":"async"}],"num_records":1}`,
+	}
+	const createBody = `{"source":{"path":"srsvm:srvol","cluster":{"name":"source-ontap"}},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}`
+	destinationExchanges := []exchange{
+		lifs,
+		nodeCount,
+		destinationCluster,
+		destinationPeer,
+		destinationSVMPeer,
+		destinationSVM,
+		destinationVolume,
+		relationships,
+		policy,
+	}
+	if sourcePeerAvailable && destinationPeerAvailable && sourceSVMPeerAvailable && destinationSVMPeerAvailable {
+		destinationExchanges = append(destinationExchanges,
+			exchange{method: http.MethodPost, path: "/api/snapmirror/relationships", body: createBody, status: http.StatusAccepted, resp: `{"job":{"uuid":"job-1"}}`},
+			exchange{method: http.MethodGet, path: "/api/cluster/jobs/job-1", resp: `{"uuid":"job-1","state":"success"}`},
+		)
+	}
+	return map[string][]exchange{
+		"source": {
+			lifs,
+			nodeCount,
+			sourceCluster,
+			sourcePeer,
+			sourceSVMPeer,
+			sourceSVM,
+			sourceVolume,
+		},
+		"destination": destinationExchanges,
 	}
 }
