@@ -146,12 +146,12 @@ type SnapshotPolicyScheduleModify struct {
 	SVM                          string                       `json:"svm_name" jsonschema:"SVM name"`
 	PolicyName                   string                       `json:"policy_name" jsonschema:"snapshot policy name"`
 	ScheduleName                 string                       `json:"schedule_name" jsonschema:"name of the schedule"`
-	SnapshotPolicyScheduleUpdate SnapshotPolicyScheduleUpdate `json:"snapshot_policy_schedule_update,omitzero" jsonschema:"update snapshot policy schedule operation"`
+	SnapshotPolicyScheduleUpdate SnapshotPolicyScheduleUpdate `json:"snapshot_policy_schedule_update,omitzero" jsonschema:"update snapshot policy schedule field of count and snapmirror_label here, not at the top level"`
 }
 
 type SnapshotPolicyScheduleUpdate struct {
-	Count           int    `json:"count,omitzero" jsonschema:"number of snapshots to keep for this schedule"`
-	SnapmirrorLabel string `json:"snapmirror_label,omitzero" jsonschema:"SnapMirror label for this schedule"`
+	Count           int    `json:"count,omitzero" jsonschema:"number of snapshots to keep for the schedule attached to snapshot policy inside snapshot_policy_schedule_update"`
+	SnapmirrorLabel string `json:"snapmirror_label,omitzero" jsonschema:"SnapMirror label for the schedule attached to snapshot policy inside snapshot_policy_schedule_update"`
 }
 
 type Snapshot struct {

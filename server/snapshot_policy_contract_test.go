@@ -252,6 +252,13 @@ func TestSnapshotPolicyContract(t *testing.T) {
 			wantText: "Schedule updated in snapshot policy successfully",
 		},
 		{
+			name:     "update schedule entry rejects top-level snapmirror label",
+			tool:     "modify_schedule_in_snapshot_policy",
+			args:     map[string]any{"cluster_name": contractCluster, "operation": "update", "svm_name": "marketing", "policy_name": "every4hours", "schedule_name": "2hours", "snapmirror_label": "sm2"},
+			wantText: "unexpected additional properties",
+			wantErr:  true,
+		},
+		{
 			name: "update schedule entry missing from policy",
 			tool: "modify_schedule_in_snapshot_policy",
 			args: entryArgs("update", map[string]any{"snapmirror_label": "sm2"}),
