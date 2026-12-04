@@ -61,6 +61,32 @@ type ReplicationVolume struct {
 	} `json:"nas"`
 }
 
+func (c *Client) FindReplicationSVM(ctx context.Context, name string) (bool, error) {
+	params := url.Values{}
+	params.Set("name", name)
+	params.Set("fields", "name")
+	raw, err := c.GenericGet(ctx, "/svm/svms", params, 2)
+	if err != nil {
+		return false, err
+	}
+	var result struct {
+		Records []struct {
+			Name string `json:"name"`
+		} `json:"records"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return false, err
+	}
+	switch len(result.Records) {
+	case 0:
+		return false, nil
+	case 1:
+		return true, nil
+	default:
+		return false, fmt.Errorf("found %d SVMs named %q, expected at most 1", len(result.Records), name)
+	}
+}
+
 type ReplicationPolicy struct {
 	Name string `json:"name"`
 	Type string `json:"type"`

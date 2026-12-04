@@ -87,7 +87,24 @@ To respond with `application/json` instead of `text/event-stream` (e.g. behind g
 
 The `update_snapmirror`, `delete_snapmirror`, `initialize_snapmirror`, `break_snapmirror`, and `resync_snapmirror` tools are available in `legacy` or `both` mode. In the default `multiplex` mode, use `modify_snapmirror` for these relationship operations. The `abort_snapmirror_transfer` tool only aborts an active transfer.
 
-For replication across clusters or SVMs, call `validate_replication` first with both endpoint paths and the destination policy. Continue to `create_snapmirror` only when `can_replicate` is true. `create_snapmirror` repeats the read-only checks before creating; set `source_cluster_name` to a registered cluster when the source is remote. Cross-cluster remote-source relationships require cluster peering, but not SVM peering.
+### Replication preflight and creation
+
+For replication across clusters or SVMs, call `validate_replication` first with both endpoint paths and the destination policy. Continue to `create_snapmirror` only when `can_replicate` is `true`. If it is `false`, report the blocker(s) from `missing_prerequisites` and do not call `create_snapmirror`. A failed or unverifiable prerequisite blocks creation. The create tool repeats these read-only checks immediately before creating the relationship.
+
+The response includes an overall `message`, `can_replicate`, a `checks` array, and `missing_prerequisites`. Each check reports its `name`, `scope`, `passed`, `verifiable`, and explanatory `message`. Treat a failed check or a check with `verifiable: false` as a blocker; use `missing_prerequisites` to explain why validation did not pass. Cross-cluster checks also include source and destination ONTAP versions when available.
+
+The preflight verifies:
+
+- The named source and destination SVMs exist. Endpoint paths use `<svm>:<volume>` and are provided as `source.path` and `destination.path`.
+- When paths are supplied, both volumes exist and are online. The source volume must have type `rw` or `dp`; the destination must have type `dp` and must be at least as large as the source.
+- When `policy_name` is supplied, the policy exists on the destination. Cross-cluster asynchronous XDP replication requires an asynchronous policy.
+- The destination does not have a conflicting SnapMirror relationship. A matching existing relationship can be reused by `create_snapmirror`.
+- For different clusters, both clusters have enabled/up intercluster LIFs, reciprocal cluster peering is available, and ONTAP versions are compatible for asynchronous XDP replication. Set `source_cluster_name` in `create_snapmirror` to the registered source cluster identifier.
+- For different SVMs on the same cluster, reciprocal SVM peering with the `snapmirror` application is required.
+- For different clusters, reciprocal SVM peering with the `snapmirror` application is also required. This applies to `validate_replication` when the SVM endpoints are supplied and to `create_snapmirror`.
+
+The validator is read-only. It does not create missing SVMs, volumes, policies, LIFs, or peer relationships. Use `list_registered_clusters` for the identifiers configured in `ontap.yaml`.
+
 
 ## SVM Management
 

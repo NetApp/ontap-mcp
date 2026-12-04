@@ -425,6 +425,8 @@ func snapMirrorCreatePreflight(relationshipResponse ...string) []exchange {
 		{method: http.MethodGet, path: clusterName, resp: `{"name":"contract-cluster","version":{"generation":9,"major":9,"minor":15}}`},
 		{method: http.MethodGet, path: "/api/svm/peers?" + svmFields + "dtsvm&svm.name=srsvm", resp: `{"records":[{"uuid":"src-peer","state":"peered","applications":["snapmirror"]}],"num_records":1}`},
 		{method: http.MethodGet, path: "/api/svm/peers?" + svmFields + "srsvm&svm.name=dtsvm", resp: `{"records":[{"uuid":"dst-peer","state":"peered","applications":["snapmirror"]}],"num_records":1}`},
+		{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=srsvm", resp: `{"records":[{"name":"srsvm"}],"num_records":1}`},
+		{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=dtsvm", resp: `{"records":[{"name":"dtsvm"}],"num_records":1}`},
 		{method: http.MethodGet, path: "/api/storage/volumes?" + volFields + "srvol&svm.name=srsvm", resp: `{"records":[{"uuid":"src-vol","name":"srvol","type":"rw","state":"online","size":100,"svm":{"name":"srsvm"}}],"num_records":1}`},
 		{method: http.MethodGet, path: "/api/storage/volumes?" + volFields + "dtvol&svm.name=dtsvm", resp: `{"records":[{"uuid":"dst-vol","name":"dtvol","type":"dp","state":"online","size":100,"svm":{"name":"dtsvm"}}],"num_records":1}`},
 		{method: http.MethodGet, path: "/api/snapmirror/relationships?destination.path=dtsvm%3Adtvol&fields=uuid%2Cstate%2Csource.path%2Csource.cluster.name%2Cdestination.path%2Cpolicy.name&max_records=2", resp: relationshipResult},
@@ -433,7 +435,7 @@ func snapMirrorCreatePreflight(relationshipResponse ...string) []exchange {
 }
 
 func TestCreateSnapMirrorRemoteClusterPreflight(t *testing.T) {
-	cs := newMultiClusterSession(t, "multiplex", remoteSnapMirrorScripts(true, true))
+	cs := newMultiClusterSession(t, "multiplex", remoteSnapMirrorScripts(true, true, true, true))
 	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
 		"destination_cluster_name": "destination",
 		"source_cluster_name":      "source",
@@ -446,7 +448,7 @@ func TestCreateSnapMirrorRemoteClusterPreflight(t *testing.T) {
 }
 
 func TestCreateSnapMirrorBlocksWhenClusterPeerIsMissing(t *testing.T) {
-	cs := newMultiClusterSession(t, "multiplex", remoteSnapMirrorScripts(false, true))
+	cs := newMultiClusterSession(t, "multiplex", remoteSnapMirrorScripts(false, true, true, true))
 	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
 		"destination_cluster_name": "destination",
 		"source_cluster_name":      "source",
@@ -457,6 +459,20 @@ func TestCreateSnapMirrorBlocksWhenClusterPeerIsMissing(t *testing.T) {
 	assert.True(t, isErr)
 	assert.Contains(t, text, "SnapMirror preflight failed")
 	assert.Contains(t, text, "no cluster peer relationship")
+}
+
+func TestCreateSnapMirrorBlocksWhenSVMPeerIsMissing(t *testing.T) {
+	cs := newMultiClusterSession(t, "multiplex", remoteSnapMirrorScripts(true, true, false, true))
+	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+		"destination_cluster_name": "destination",
+		"source_cluster_name":      "source",
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.True(t, isErr)
+	assert.Contains(t, text, "SnapMirror preflight failed")
+	assert.Contains(t, text, "no SVM peer relationship")
 }
 
 func TestCreateSnapMirrorReusesMatchingRelationship(t *testing.T) {
@@ -474,9 +490,10 @@ func TestCreateSnapMirrorReusesMatchingRelationship(t *testing.T) {
 	assert.Contains(t, text, "matching SnapMirror relationship already exists")
 }
 
-func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable bool) map[string][]exchange {
+func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable, sourceSVMPeerAvailable, destinationSVMPeerAvailable bool) map[string][]exchange {
 	const lifFields = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.node.name&max_records=500&services=intercluster_core"
 	const clusterPeerFields = "fields=name%2Cuuid%2Cstatus&max_records=500&remote.name="
+	const svmPeerFields = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name="
 	const volumeFields = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cnas.path&max_records=2&name="
 	lifs := exchange{method: http.MethodGet, path: "/api/network/ip/interfaces?" + lifFields,
 		resp: `{"records":[{"name":"icl1","enabled":true,"state":"up"}],"num_records":1}`}
@@ -488,11 +505,25 @@ func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable bool)
 		resp: `{"records":[{"name":"destination-ontap","uuid":"peer-1","status":{"state":"available"}}],"num_records":1}`}
 	destinationPeer := exchange{method: http.MethodGet, path: "/api/cluster/peers?" + clusterPeerFields + "source-ontap",
 		resp: `{"records":[{"name":"source-ontap","uuid":"peer-2","status":{"state":"available"}}],"num_records":1}`}
+	sourceSVMPeer := exchange{method: http.MethodGet, path: "/api/svm/peers?" + svmPeerFields + "destination-ontap&peer.svm.name=dtsvm&svm.name=srsvm",
+		resp: `{"records":[{"uuid":"src-svm-peer","state":"peered","applications":["snapmirror"]}],"num_records":1}`}
+	destinationSVMPeer := exchange{method: http.MethodGet, path: "/api/svm/peers?" + svmPeerFields + "source-ontap&peer.svm.name=srsvm&svm.name=dtsvm",
+		resp: `{"records":[{"uuid":"dst-svm-peer","state":"peered","applications":["snapmirror"]}],"num_records":1}`}
+	sourceSVM := exchange{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=srsvm",
+		resp: `{"records":[{"name":"srsvm"}],"num_records":1}`}
+	destinationSVM := exchange{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=dtsvm",
+		resp: `{"records":[{"name":"dtsvm"}],"num_records":1}`}
 	if !sourcePeerAvailable {
 		sourcePeer.resp = `{"records":[],"num_records":0}`
 	}
 	if !destinationPeerAvailable {
 		destinationPeer.resp = `{"records":[],"num_records":0}`
+	}
+	if !sourceSVMPeerAvailable {
+		sourceSVMPeer.resp = `{"records":[],"num_records":0}`
+	}
+	if !destinationSVMPeerAvailable {
+		destinationSVMPeer.resp = `{"records":[],"num_records":0}`
 	}
 	sourceVolume := exchange{method: http.MethodGet,
 		path: "/api/storage/volumes?" + volumeFields + "srvol&svm.name=srsvm",
@@ -515,11 +546,13 @@ func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable bool)
 		lifs,
 		destinationCluster,
 		destinationPeer,
+		destinationSVMPeer,
+		destinationSVM,
 		destinationVolume,
 		relationships,
 		policy,
 	}
-	if sourcePeerAvailable && destinationPeerAvailable {
+	if sourcePeerAvailable && destinationPeerAvailable && sourceSVMPeerAvailable && destinationSVMPeerAvailable {
 		destinationExchanges = append(destinationExchanges,
 			exchange{method: http.MethodPost, path: "/api/snapmirror/relationships", body: createBody, status: http.StatusAccepted, resp: `{"job":{"uuid":"job-1"}}`},
 			exchange{method: http.MethodGet, path: "/api/cluster/jobs/job-1", resp: `{"uuid":"job-1","state":"success"}`},
@@ -530,6 +563,8 @@ func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable bool)
 			lifs,
 			sourceCluster,
 			sourcePeer,
+			sourceSVMPeer,
+			sourceSVM,
 			sourceVolume,
 		},
 		"destination": destinationExchanges,

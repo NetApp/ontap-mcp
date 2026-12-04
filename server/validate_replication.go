@@ -82,9 +82,8 @@ func newValidateReplication(p tool.ValidateReplicationParams) (validateReplicati
 		args.destinationVolume = destinationVolume
 	}
 	args.checkSVMPeer = args.sourceSVM != "" &&
-		(strings.EqualFold(args.sourceCluster, args.destinationCluster) &&
-			!strings.EqualFold(args.sourceSVM, args.destinationSVM) ||
-			strings.TrimSpace(p.SourceSVM) != "" && !strings.EqualFold(args.sourceCluster, args.destinationCluster))
+		(!strings.EqualFold(args.sourceCluster, args.destinationCluster) ||
+			!strings.EqualFold(args.sourceSVM, args.destinationSVM))
 	if strings.EqualFold(args.sourceCluster, args.destinationCluster) &&
 		args.sourceSVM == "" && args.sourceVolume == "" {
 		return validateReplicationArgs{}, errors.New("same-cluster validation requires source_svm/destination_svm or source.path/destination.path")
@@ -228,6 +227,15 @@ func (a *App) checkReplication(
 		addCheck(svmPeerCheck("source", sourceCanonical, args.sourceSVM, args.destinationSVM, sourceSVMPeers, sourceSVMPeerErr))
 		destinationSVMPeers, destinationSVMPeerErr := destinationClient.GetSVMPeers(ctx, args.destinationSVM, destinationPeerCluster, args.sourceSVM)
 		addCheck(svmPeerCheck("destination", destinationCanonical, args.destinationSVM, args.sourceSVM, destinationSVMPeers, destinationSVMPeerErr))
+	}
+
+	if args.sourceSVM != "" {
+		found, queryErr := sourceClient.FindReplicationSVM(ctx, args.sourceSVM)
+		addCheck(replicationSVMCheck("source", sourceCanonical, args.sourceSVM, found, queryErr))
+	}
+	if args.destinationSVM != "" {
+		found, queryErr := destinationClient.FindReplicationSVM(ctx, args.destinationSVM)
+		addCheck(replicationSVMCheck("destination", destinationCanonical, args.destinationSVM, found, queryErr))
 	}
 
 	switch {
@@ -387,6 +395,20 @@ func (a *App) checkReplication(
 		out.response.Message = "SnapMirror replication prerequisites are not satisfied: " + strings.Join(out.response.MissingPrerequisites, "; ")
 	}
 	return out
+}
+
+func replicationSVMCheck(scope, cluster, svm string, found bool, err error) ReplicationCheck {
+	check := ReplicationCheck{Name: scope + "_svm", Scope: scope, Verifiable: err == nil}
+	switch {
+	case err != nil:
+		check.Message = fmt.Sprintf("could not verify %s SVM %q on cluster %s: %v", scope, svm, cluster, err)
+	case !found:
+		check.Message = fmt.Sprintf("%s SVM %q was not found on cluster %s", scope, svm, cluster)
+	default:
+		check.Passed = true
+		check.Message = fmt.Sprintf("%s SVM %q exists on cluster %s", scope, svm, cluster)
+	}
+	return check
 }
 
 func clusterInfoCheck(scope, cluster string, remote ontap.Remote, err error) ReplicationCheck {

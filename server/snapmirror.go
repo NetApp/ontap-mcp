@@ -70,7 +70,8 @@ func (a *App) CreateSnapMirror(ctx context.Context, _ *mcp.CallToolRequest, para
 	}
 	preflightArgs.sourceSVM = sourceSVM
 	preflightArgs.destinationSVM = destinationSVM
-	preflightArgs.checkSVMPeer = sourceCanonical == destinationCanonical && !strings.EqualFold(sourceSVM, destinationSVM)
+	preflightArgs.checkSVMPeer = sourceCanonical != destinationCanonical ||
+		!strings.EqualFold(sourceSVM, destinationSVM)
 	preflight := a.checkReplication(ctx, preflightArgs, sourceCanonical, destinationCanonical, sourceClient, destinationClient)
 	if !preflight.response.CanReplicate {
 		message := fmt.Errorf("SnapMirror preflight failed: %s", preflight.response.Message)

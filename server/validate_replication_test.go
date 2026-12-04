@@ -67,8 +67,8 @@ func TestValidateReplicationSuccess(t *testing.T) {
 	if !response.CanReplicate {
 		t.Fatalf("CanReplicate = false; missing prerequisites: %v", response.MissingPrerequisites)
 	}
-	if len(response.Checks) != 9 {
-		t.Fatalf("got %d checks, want 9", len(response.Checks))
+	if len(response.Checks) != 11 {
+		t.Fatalf("got %d checks, want 11", len(response.Checks))
 	}
 	if len(response.MissingPrerequisites) != 0 {
 		t.Fatalf("missing prerequisites = %v, want none", response.MissingPrerequisites)
@@ -140,6 +140,8 @@ func replicationFixture(path string, source, failing bool) string {
 	switch path {
 	case "/api/cluster":
 		return `{"name":"` + clusterName + `","version":{` + version + `}}`
+	case "/api/svm/svms":
+		return `{"records":[{"name":"svm"}],"num_records":1}`
 	case "/api/network/ip/interfaces":
 		if failing && source {
 			return `{"records":[],"num_records":0}`
