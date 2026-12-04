@@ -61,6 +61,7 @@ type GetData struct {
 		IGroup   NameAndUUID      `json:"igroup,omitzero"`
 		Policy   SnapMirrorPolicy `json:"policy,omitzero"`
 		IP       IP               `json:"ip,omitzero"`
+		Location Location         `json:"location,omitzero"`
 	} `json:"records"`
 	NumRecords int `json:"num_records"`
 }

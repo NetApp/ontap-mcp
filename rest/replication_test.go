@@ -29,13 +29,28 @@ func TestReplicationQueries(t *testing.T) {
 			path: "/api/network/ip/interfaces",
 			wantQuery: map[string]string{
 				"services": "intercluster_core",
-				"fields":   "name,enabled,state,ip.address,location.node.name",
+				"fields":   "name,enabled,state,ip.address,location.home_node.name",
 			},
-			response: `{"records":[{"name":"icl1","enabled":true,"state":"up","ip":{"address":"192.0.2.1"},"location":{"node":{"name":"node1"}}}],"num_records":1}`,
+			response: `{"records":[{"name":"icl1","enabled":true,"state":"up","ip":{"address":"192.0.2.1"},"location":{"home_node":{"name":"node1"}}}],"num_records":1}`,
 			invoke: func(ctx context.Context, client *Client) error {
 				records, err := client.GetInterclusterLIFs(ctx)
 				if err == nil && (len(records) != 1 || records[0].Name != "icl1" || records[0].IP.Address != "192.0.2.1") {
 					t.Fatalf("unexpected LIF records: %#v", records)
+				}
+				return err
+			},
+		},
+		{
+			name: "cluster nodes",
+			path: "/api/cluster/nodes",
+			wantQuery: map[string]string{
+				"max_records": "500",
+			},
+			response: `{"num_records":2,"records":[{},{}]}`,
+			invoke: func(ctx context.Context, client *Client) error {
+				count, err := client.GetNodeCount(ctx)
+				if err == nil && count != 2 {
+					t.Fatalf("node count = %d, want 2", count)
 				}
 				return err
 			},

@@ -73,55 +73,55 @@ func TestSnapMirror(t *testing.T) {
 			name:             "Create SnapMirror relationship",
 			input:            ClusterStr + "create a snapmirror relationship from source svm " + rn("srsvm") + " and source volume " + rn("srvol") + " to destination svm " + rn("dtsvm") + " and destination volume " + rn("dtvol") + " with policy name Asynchronous",
 			expectedOntapErr: "",
-			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "Asynchronous", "uninitialized")},
+			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "Asynchronous", "uninitialized", false)},
 		},
 		{
 			name:             "Update SnapMirror relationship",
 			input:            ClusterStr + "update a snapmirror relationship of destination svm " + rn("dtsvm") + " and destination volume " + rn("dtvol") + " with transfer schedule name to hourly",
 			expectedOntapErr: "",
-			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "Asynchronous", "uninitialized")},
+			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "Asynchronous", "uninitialized", false)},
 		},
 		{
 			name:             "Update SnapMirror relationship 2",
 			input:            ClusterStr + "update a snapmirror relationship of destination svm " + rn("dtsvm") + " and destination volume " + rn("dtvol") + " with policy name MirrorAndVault",
 			expectedOntapErr: "",
-			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "uninitialized")},
+			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "uninitialized", false)},
 		},
 		{
 			name:             "Initialize SnapMirror relationship",
 			input:            ClusterStr + "initialize a snapmirror relationship of destination svm " + rn("dtsvm") + " and destination volume " + rn("dtvol"),
 			expectedOntapErr: "",
-			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "snapmirrored")},
+			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "snapmirrored", true)},
 		},
 		{
 			name:             "Break SnapMirror relationship",
 			input:            ClusterStr + "break a snapmirror relationship of destination svm " + rn("dtsvm") + " and destination volume " + rn("dtvol"),
 			expectedOntapErr: "",
-			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "broken_off")},
+			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "broken_off", false)},
 		},
 		{
 			name:             "Resync SnapMirror relationship",
 			input:            ClusterStr + "resync a snapmirror relationship of destination svm " + rn("dtsvm") + " and destination volume " + rn("dtvol"),
 			expectedOntapErr: "",
-			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "snapmirrored")},
+			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "snapmirrored", false)},
 		},
 		{
 			name:             "Pause SnapMirror relationship",
 			input:            ClusterStr + "pause a snapmirror relationship of destination svm " + rn("dtsvm") + " and destination volume " + rn("dtvol"),
 			expectedOntapErr: "",
-			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "paused")},
+			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "paused", false)},
 		},
 		{
 			name:             "Resume SnapMirror relationship",
 			input:            ClusterStr + "resume a snapmirror relationship of destination svm " + rn("dtsvm") + " and destination volume " + rn("dtvol"),
 			expectedOntapErr: "",
-			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "snapmirrored")},
+			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(true, "MirrorAndVault", "snapmirrored", false)},
 		},
 		{
 			name:             "Delete SnapMirror relationship",
 			input:            ClusterStr + "delete a snapmirror relationship of destination svm " + rn("dtsvm") + " and destination volume " + rn("dtvol"),
 			expectedOntapErr: "",
-			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(false, "", "")},
+			verifyAPI:        ontapVerifier{api: "api/snapmirror/relationships?destination.path=" + rn("dtsvm") + ":" + rn("dtvol") + "&fields=state,policy.name", validationFunc: verifySnapMirror(false, "", "", false)},
 		},
 		{
 			name:             "Clean source volume",
@@ -183,8 +183,11 @@ func TestSnapMirror(t *testing.T) {
 	}
 }
 
-func verifySnapMirror(exist bool, expectedPolicyName string, expectedState string) func(t *testing.T, api string, poller *config.Poller, client *http.Client) bool {
+func verifySnapMirror(exist bool, expectedPolicyName string, expectedState string, wait bool) func(t *testing.T, api string, poller *config.Poller, client *http.Client) bool {
 	return func(t *testing.T, api string, poller *config.Poller, client *http.Client) bool {
+		const maxAttempts = 2
+		const retryDelay = 5 * time.Second
+
 		type NameData struct {
 			Name string `json:"name,omitempty"`
 		}
@@ -197,39 +200,60 @@ func verifySnapMirror(exist bool, expectedPolicyName string, expectedState strin
 			Records    []SnapMirrorRelationship `json:"records"`
 		}
 
-		var data response
-		err := requests.URL("https://"+poller.Addr+"/"+api).
-			BasicAuth(poller.Username, poller.Password).
-			Client(client).
-			ToJSON(&data).
-			Fetch(context.Background())
-		if err != nil {
-			t.Errorf("verifySnapMirror: request failed: %v", err)
-			return false
+		attempts := 1
+		if wait {
+			attempts = maxAttempts
 		}
 
-		if exist {
-			if data.NumRecords != 1 {
-				t.Errorf("verifySnapMirror: expected 1 record, got %d", data.NumRecords)
-				return false
+		for attempt := range attempts {
+			if attempt > 0 {
+				time.Sleep(retryDelay)
 			}
 
-			gotSnapMirror := data.Records[0]
-			if gotSnapMirror.Policy.Name != expectedPolicyName {
-				t.Errorf("verifySnapMirror: expected policy name %s, got %s", expectedPolicyName, gotSnapMirror.Policy.Name)
-				return false
+			var data response
+			err := requests.URL("https://"+poller.Addr+"/"+api).
+				BasicAuth(poller.Username, poller.Password).
+				Client(client).
+				ToJSON(&data).
+				Fetch(context.Background())
+			if err != nil {
+				if attempt == attempts-1 {
+					t.Errorf("verifySnapMirror: request failed: %v", err)
+				}
+				continue
 			}
-			if gotSnapMirror.State != expectedState {
-				t.Errorf("verifySnapMirror: expected state %s, got %s", expectedState, gotSnapMirror.State)
-				return false
+
+			if exist {
+				if data.NumRecords != 1 || len(data.Records) != 1 {
+					if attempt == attempts-1 {
+						t.Errorf("verifySnapMirror: expected 1 record, got num_records=%d records=%d", data.NumRecords, len(data.Records))
+					}
+					continue
+				}
+
+				gotSnapMirror := data.Records[0]
+				if gotSnapMirror.Policy.Name != expectedPolicyName {
+					if attempt == attempts-1 {
+						t.Errorf("verifySnapMirror: expected policy name %s, got %s", expectedPolicyName, gotSnapMirror.Policy.Name)
+					}
+					continue
+				}
+				if gotSnapMirror.State != expectedState {
+					if attempt == attempts-1 {
+						t.Errorf("verifySnapMirror: expected state %s, got %s", expectedState, gotSnapMirror.State)
+					}
+					continue
+				}
+			} else if data.NumRecords > 0 {
+				if attempt == attempts-1 {
+					t.Errorf("verifySnapMirror: expected 0 record, got %d", data.NumRecords)
+				}
+				continue
 			}
+
 			return true
 		}
 
-		if !exist && data.NumRecords > 0 {
-			t.Errorf("verifySnapMirror: expected 0 record, got %d", data.NumRecords)
-			return false
-		}
-		return true
+		return false
 	}
 }

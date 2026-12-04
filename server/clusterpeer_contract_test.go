@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/netapp/ontap-mcp/assert"
@@ -13,8 +14,13 @@ const (
 	noRecords       = `{"num_records":0,"records":[]}`
 )
 
+func clusterNodes(count int) exchange {
+	return exchange{method: http.MethodGet, path: "/api/cluster/nodes?max_records=500",
+		resp: `{"num_records":` + strconv.Itoa(count) + `,"records":[]}`}
+}
+
 func interclusterLIFs(resp string) exchange {
-	return exchange{method: http.MethodGet, path: "/api/network/ip/interfaces?enabled=true&fields=ip.address&services=intercluster_core&state=up", resp: resp}
+	return exchange{method: http.MethodGet, path: "/api/network/ip/interfaces?enabled=true&fields=ip.address%2Clocation.home_node.name&services=intercluster_core&state=up", resp: resp}
 }
 
 // createPeer expects a peer POST naming the remote LIFs. Both sides must send the same passphrase.
@@ -41,8 +47,8 @@ func deletePeer(uuid string) exchange {
 
 func TestClusterPeerContract(t *testing.T) {
 	const (
-		sourceLIFs = `{"num_records":2,"records":[{"ip":{"address":"10.0.0.1"}},{"ip":{"address":"10.0.0.2"}}]}`
-		destLIFs   = `{"num_records":1,"records":[{"ip":{"address":"10.1.0.1"}}]}`
+		sourceLIFs = `{"num_records":2,"records":[{"ip":{"address":"10.0.0.1"},"location":{"home_node":{"name":"node1"}}},{"ip":{"address":"10.0.0.2"},"location":{"home_node":{"name":"node2"}}}]}`
+		destLIFs   = `{"num_records":1,"records":[{"ip":{"address":"10.1.0.1"},"location":{"home_node":{"name":"node1"}}}]}`
 		sourcePeer = `{"num_records":1,"records":[{"uuid":"src-peer-uuid"}]}`
 		destPeer   = `{"num_records":1,"records":[{"uuid":"dst-peer-uuid"}]}`
 		sourceIPs  = `["10.0.0.1","10.0.0.2"]`
@@ -65,10 +71,12 @@ func TestClusterPeerContract(t *testing.T) {
 			tool: "create_cluster_peer",
 			args: peerArgs,
 			source: []exchange{
+				clusterNodes(2),
 				interclusterLIFs(sourceLIFs),
 				createPeer(destIPs, http.StatusCreated, sourcePeer),
 			},
 			dest: []exchange{
+				clusterNodes(1),
 				interclusterLIFs(destLIFs),
 				createPeer(sourceIPs, http.StatusCreated, destPeer),
 			},
@@ -79,7 +87,7 @@ func TestClusterPeerContract(t *testing.T) {
 			name:     "create fails cleanly when source has no intercluster LIFs",
 			tool:     "create_cluster_peer",
 			args:     peerArgs,
-			source:   []exchange{interclusterLIFs(noRecords)},
+			source:   []exchange{clusterNodes(2), interclusterLIFs(noRecords)},
 			wantText: "failed to find up and running intercluster LIFS for cluster=" + peerSource,
 			wantErr:  true,
 		},
@@ -87,8 +95,8 @@ func TestClusterPeerContract(t *testing.T) {
 			name:     "create fails before touching source when destination has no intercluster LIFs",
 			tool:     "create_cluster_peer",
 			args:     peerArgs,
-			source:   []exchange{interclusterLIFs(sourceLIFs)},
-			dest:     []exchange{interclusterLIFs(noRecords)},
+			source:   []exchange{clusterNodes(2), interclusterLIFs(sourceLIFs)},
+			dest:     []exchange{clusterNodes(1), interclusterLIFs(noRecords)},
 			wantText: "failed to find up and running intercluster LIFS for cluster=" + peerDestination,
 			wantErr:  true,
 		},
@@ -97,7 +105,8 @@ func TestClusterPeerContract(t *testing.T) {
 			tool: "create_cluster_peer",
 			args: peerArgs,
 			source: []exchange{
-				{method: http.MethodGet, path: "/api/network/ip/interfaces?enabled=true&fields=ip.address&services=intercluster_core&state=up",
+				clusterNodes(2),
+				{method: http.MethodGet, path: "/api/network/ip/interfaces?enabled=true&fields=ip.address%2Clocation.home_node.name&services=intercluster_core&state=up",
 					status: http.StatusForbidden, resp: `{"error":{"message":"not authorized for that command","code":"6"}}`},
 			},
 			wantText: "not authorized for that command",
@@ -108,11 +117,13 @@ func TestClusterPeerContract(t *testing.T) {
 			tool: "create_cluster_peer",
 			args: peerArgs,
 			source: []exchange{
+				clusterNodes(2),
 				interclusterLIFs(sourceLIFs),
 				createPeer(destIPs, http.StatusCreated, sourcePeer),
 				deletePeer("src-peer-uuid"),
 			},
 			dest: []exchange{
+				clusterNodes(1),
 				interclusterLIFs(destLIFs),
 				createPeer(sourceIPs, http.StatusBadRequest, `{"error":{"message":"Cluster peer authentication failed","code":"4653060"}}`),
 			},
@@ -126,12 +137,14 @@ func TestClusterPeerContract(t *testing.T) {
 			tool: "create_cluster_peer",
 			args: peerArgs,
 			source: []exchange{
+				clusterNodes(2),
 				interclusterLIFs(sourceLIFs),
 				createPeer(destIPs, http.StatusCreated, sourcePeer),
 				{method: http.MethodDelete, path: "/api/cluster/peers/src-peer-uuid", status: http.StatusInternalServerError,
 					resp: `{"error":{"message":"rollback exploded","code":"1"}}`},
 			},
 			dest: []exchange{
+				clusterNodes(1),
 				interclusterLIFs(destLIFs),
 				createPeer(sourceIPs, http.StatusBadRequest, `{"error":{"message":"Cluster peer authentication failed","code":"4653060"}}`),
 			},
@@ -144,10 +157,11 @@ func TestClusterPeerContract(t *testing.T) {
 			tool: "create_cluster_peer",
 			args: peerArgs,
 			source: []exchange{
+				clusterNodes(2),
 				interclusterLIFs(sourceLIFs),
 				createPeer(destIPs, http.StatusCreated, noRecords),
 			},
-			dest:     []exchange{interclusterLIFs(destLIFs)},
+			dest:     []exchange{clusterNodes(1), interclusterLIFs(destLIFs)},
 			wantText: "cluster peer not found",
 			wantErr:  true,
 		},
