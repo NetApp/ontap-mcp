@@ -186,9 +186,11 @@ func (a *App) checkReplication(
 		})
 	} else {
 		sourceLIFs, sourceLIFErr := sourceClient.GetInterclusterLIFs(ctx)
-		addCheck(interclusterLIFCheck("source", sourceCanonical, sourceLIFs, sourceLIFErr))
+		sourceNodeCount, sourceNodeErr := sourceClient.GetNodeCount(ctx)
+		addCheck(interclusterLIFCheck("source", sourceCanonical, sourceLIFs, sourceNodeCount, errors.Join(sourceLIFErr, sourceNodeErr)))
 		destinationLIFs, destinationLIFErr := destinationClient.GetInterclusterLIFs(ctx)
-		addCheck(interclusterLIFCheck("destination", destinationCanonical, destinationLIFs, destinationLIFErr))
+		destinationNodeCount, destinationNodeErr := destinationClient.GetNodeCount(ctx)
+		addCheck(interclusterLIFCheck("destination", destinationCanonical, destinationLIFs, destinationNodeCount, errors.Join(destinationLIFErr, destinationNodeErr)))
 
 		sourceRemote, sourceInfoErr = sourceClient.GetClusterInfo(ctx)
 		addCheck(clusterInfoCheck("source", sourceCanonical, sourceRemote, sourceInfoErr))

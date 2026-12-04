@@ -124,11 +124,11 @@ func TestValidateReplicationContractCrossClusterProtectWorkflow(t *testing.T) {
 			allowCreate := tt.wantBlocked == ""
 			cs := newMultiClusterSession(t, "multiplex", crossClusterProtectScripts(tt.sourcePeer, tt.destinationPeer, tt.sourceSVMPeer, tt.destinationSVMPeer, allowCreate))
 			args := map[string]any{
-				"source_cluster":      "source",
-				"destination_cluster": "destination",
-				"source.path":         "srsvm:srvol",
-				"destination.path":    "dtsvm:dtvol",
-				"policy_name":         "Asynchronous",
+				"source_cluster_name":      "source",
+				"destination_cluster_name": "destination",
+				"source.path":              "srsvm:srvol",
+				"destination.path":         "dtsvm:dtvol",
+				"policy_name":              "Asynchronous",
 			}
 			text, isErr := callTool(t, cs, "validate_replication", args)
 			assert.False(t, isErr)
@@ -158,13 +158,14 @@ func TestValidateReplicationContractCrossClusterProtectWorkflow(t *testing.T) {
 
 func crossClusterProtectScripts(sourcePeerAvailable, destinationPeerAvailable, sourceSVMPeerAvailable, destinationSVMPeerAvailable, includeCreate bool) map[string][]exchange {
 	const (
-		lifFields         = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.node.name&max_records=500&services=intercluster_core"
+		lifFields         = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.home_node.name&max_records=500&services=intercluster_core"
 		clusterPeerFields = "fields=name%2Cuuid%2Cstatus&max_records=500&remote.name="
 		svmPeerFields     = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name="
 		volumeFields      = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cnas.path&max_records=2&name="
 	)
 	lifs := exchange{method: http.MethodGet, path: "/api/network/ip/interfaces?" + lifFields,
-		resp: `{"records":[{"name":"icl1","enabled":true,"state":"up"}],"num_records":1}`}
+		resp: `{"records":[{"name":"icl1","enabled":true,"state":"up","location":{"home_node":{"name":"node1"}}}],"num_records":1}`}
+	nodeCount := exchange{method: http.MethodGet, path: "/api/cluster/nodes?max_records=500", resp: `{"num_records":1}`}
 	sourceCluster := exchange{method: http.MethodGet, path: "/api/cluster?fields=*",
 		resp: `{"name":"source-ontap","version":{"generation":9,"major":16,"minor":1}}`}
 	destinationCluster := exchange{method: http.MethodGet, path: "/api/cluster?fields=*",
@@ -202,6 +203,7 @@ func crossClusterProtectScripts(sourcePeerAvailable, destinationPeerAvailable, s
 
 	sourceChecks := []exchange{
 		lifs,
+		nodeCount,
 		sourceCluster,
 		sourcePeer,
 		sourceSVMPeer,
@@ -210,6 +212,7 @@ func crossClusterProtectScripts(sourcePeerAvailable, destinationPeerAvailable, s
 	}
 	destinationChecks := []exchange{
 		lifs,
+		nodeCount,
 		destinationCluster,
 		destinationPeer,
 		destinationSVMPeer,
@@ -284,20 +287,30 @@ func TestValidateReplicationContractProtectWorkflow(t *testing.T) {
 				destinationSVM = sourceSVM
 			}
 			cs := newContractSession(t, "multiplex", protectWorkflowScript(tt, sourceSVM, destinationSVM))
-			text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+			args := map[string]any{
+				"source_cluster_name":      contractCluster,
 				"destination_cluster_name": contractCluster,
 				"source.path":              sourceSVM + ":srvol",
 				"destination.path":         destinationSVM + ":dtvol",
 				"policy_name":              "Asynchronous",
-			})
+			}
+			text, isErr := callTool(t, cs, "validate_replication", args)
+			assert.False(t, isErr)
+
+			var response ValidateReplicationResponse
+			if err := json.Unmarshal([]byte(text), &response); err != nil {
+				t.Fatalf("decoding tool output %q: %v", text, err)
+			}
 			if tt.wantBlocked == "" {
+				assert.True(t, response.CanReplicate)
+				text, isErr = callTool(t, cs, "create_snapmirror", args)
 				assert.False(t, isErr)
 				assert.Contains(t, text, "SnapMirror relationship created successfully")
-			} else {
-				assert.True(t, isErr)
-				assert.Contains(t, text, "SnapMirror preflight failed")
-				assert.Contains(t, text, tt.wantBlocked)
+				return
 			}
+
+			assert.False(t, response.CanReplicate)
+			assert.Contains(t, response.Message, tt.wantBlocked)
 		})
 	}
 }
@@ -362,6 +375,8 @@ func protectWorkflowScript(tt replicationProtectCase, sourceSVM, destinationSVM 
 		exchange{method: http.MethodGet, path: "/api/snapmirror/policies?fields=name%2Ctype&max_records=2&name=Asynchronous", resp: `{"records":[{"name":"Asynchronous","type":"async"}],"num_records":1}`},
 	)
 	if tt.wantBlocked == "" {
+		createChecks := append([]exchange(nil), script...)
+		script = append(script, createChecks...)
 		script = append(script,
 			exchange{method: http.MethodPost, path: "/api/snapmirror/relationships",
 				body:   `{"source":{"path":"` + sourceSVM + `:srvol"},"destination":{"path":"` + destinationSVM + `:dtvol"},"policy":{"name":"Asynchronous"}}`,

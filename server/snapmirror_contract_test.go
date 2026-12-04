@@ -491,12 +491,13 @@ func TestCreateSnapMirrorReusesMatchingRelationship(t *testing.T) {
 }
 
 func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable, sourceSVMPeerAvailable, destinationSVMPeerAvailable bool) map[string][]exchange {
-	const lifFields = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.node.name&max_records=500&services=intercluster_core"
+	const lifFields = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.home_node.name&max_records=500&services=intercluster_core"
 	const clusterPeerFields = "fields=name%2Cuuid%2Cstatus&max_records=500&remote.name="
 	const svmPeerFields = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name="
 	const volumeFields = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cnas.path&max_records=2&name="
 	lifs := exchange{method: http.MethodGet, path: "/api/network/ip/interfaces?" + lifFields,
-		resp: `{"records":[{"name":"icl1","enabled":true,"state":"up"}],"num_records":1}`}
+		resp: `{"records":[{"name":"icl1","enabled":true,"state":"up","location":{"home_node":{"name":"node1"}}}],"num_records":1}`}
+	nodeCount := exchange{method: http.MethodGet, path: "/api/cluster/nodes?max_records=500", resp: `{"num_records":1}`}
 	sourceCluster := exchange{method: http.MethodGet, path: "/api/cluster?fields=*",
 		resp: `{"name":"source-ontap","version":{"generation":9,"major":16,"minor":1}}`}
 	destinationCluster := exchange{method: http.MethodGet, path: "/api/cluster?fields=*",
@@ -544,6 +545,7 @@ func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable, sour
 	const createBody = `{"source":{"path":"srsvm:srvol","cluster":{"name":"source-ontap"}},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}`
 	destinationExchanges := []exchange{
 		lifs,
+		nodeCount,
 		destinationCluster,
 		destinationPeer,
 		destinationSVMPeer,
@@ -561,6 +563,7 @@ func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable, sour
 	return map[string][]exchange{
 		"source": {
 			lifs,
+			nodeCount,
 			sourceCluster,
 			sourcePeer,
 			sourceSVMPeer,
