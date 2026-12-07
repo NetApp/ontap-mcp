@@ -139,9 +139,17 @@ func (a *App) ValidateReplication(ctx context.Context, _ *mcp.CallToolRequest, p
 	addCheck(clusterPeerCheck("destination", destinationCanonical, destinationPeerName, destinationPeers, destinationPeerErr))
 
 	if args.sourceSVM != "" {
-		sourceSVMPeers, sourceSVMPeerErr := sourceClient.GetSVMPeers(ctx, args.sourceSVM, sourcePeerName, args.destinationSVM)
+		sourcePeerClusterName := sourcePeerName
+		if len(sourcePeers) == 1 && sourcePeers[0].Name != "" {
+			sourcePeerClusterName = sourcePeers[0].Name
+		}
+		destinationPeerClusterName := destinationPeerName
+		if len(destinationPeers) == 1 && destinationPeers[0].Name != "" {
+			destinationPeerClusterName = destinationPeers[0].Name
+		}
+		sourceSVMPeers, sourceSVMPeerErr := sourceClient.GetSVMPeers(ctx, args.sourceSVM, sourcePeerClusterName, args.destinationSVM)
 		addCheck(svmPeerCheck("source", sourceCanonical, args.sourceSVM, args.destinationSVM, sourceSVMPeers, sourceSVMPeerErr))
-		destinationSVMPeers, destinationSVMPeerErr := destinationClient.GetSVMPeers(ctx, args.destinationSVM, destinationPeerName, args.sourceSVM)
+		destinationSVMPeers, destinationSVMPeerErr := destinationClient.GetSVMPeers(ctx, args.destinationSVM, destinationPeerClusterName, args.sourceSVM)
 		addCheck(svmPeerCheck("destination", destinationCanonical, args.destinationSVM, args.sourceSVM, destinationSVMPeers, destinationSVMPeerErr))
 	}
 

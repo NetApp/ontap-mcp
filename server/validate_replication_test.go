@@ -71,6 +71,62 @@ func TestValidateReplicationSuccess(t *testing.T) {
 	}
 }
 
+func TestValidateReplicationUsesLocalClusterPeerNamesForSVMPeerLookups(t *testing.T) {
+	peerNames := make(map[string]string)
+	transport := validationRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.Method != http.MethodGet {
+			t.Fatalf("method = %s, want GET", request.Method)
+		}
+		source := request.URL.Host == "source.test"
+		var body string
+		switch request.URL.Path {
+		case "/api/cluster/peers":
+			if source {
+				body = `{"records":[{"name":"destination-peer-alias","uuid":"peer-1","status":{"state":"available"}}],"num_records":1}`
+			} else {
+				body = `{"records":[{"name":"source-peer-alias","uuid":"peer-2","status":{"state":"available"}}],"num_records":1}`
+			}
+		case "/api/svm/peers":
+			peerNames[request.URL.Host] = request.URL.Query().Get("peer.cluster.name")
+			body = `{"records":[{"uuid":"svm-peer-1","state":"peered","applications":["snapmirror"]}],"num_records":1}`
+		default:
+			body = replicationFixture(request.URL.Path, source, false)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	cfg := &config.ONTAP{Pollers: map[string]*config.Poller{
+		"source":      {Addr: "source.test", Name: "source"},
+		"destination": {Addr: "destination.test", Name: "destination"},
+	}}
+	app, err := NewApp(cfg, Options{TestHTTPClient: &http.Client{Transport: transport}}, slog.Default())
+	if err != nil {
+		t.Fatalf("NewApp() error = %v", err)
+	}
+
+	_, response, err := app.ValidateReplication(context.Background(), nil, tool.ValidateReplicationParams{
+		SourceCluster:      "source",
+		DestinationCluster: "destination",
+		SourceSVM:          "svm-source",
+		DestinationSVM:     "svm-destination",
+	})
+	if err != nil {
+		t.Fatalf("ValidateReplication() error = %v", err)
+	}
+	if !response.CanReplicate {
+		t.Fatalf("CanReplicate = false; missing prerequisites: %v", response.MissingPrerequisites)
+	}
+	if got, want := peerNames["source.test"], "destination-peer-alias"; got != want {
+		t.Errorf("source SVM peer cluster name = %q, want local cluster-peer name %q", got, want)
+	}
+	if got, want := peerNames["destination.test"], "source-peer-alias"; got != want {
+		t.Errorf("destination SVM peer cluster name = %q, want local cluster-peer name %q", got, want)
+	}
+}
+
 func TestValidateReplicationAggregatesFailures(t *testing.T) {
 	app := newReplicationTestApp(t, true)
 	_, response, err := app.ValidateReplication(context.Background(), nil, tool.ValidateReplicationParams{
