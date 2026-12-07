@@ -24,6 +24,12 @@
       ]
     },
     {
+      "description": "requests v2 moved to github.com/gophertools/requests/v2, so Renovate's bump to github.com/carlmjohnson/requests/v2 can never resolve; migrate by hand (new import path, API and json/v2 changes)",
+      "matchPackageNames": ["github.com/carlmjohnson/requests"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
       "description": "integration/ is a separate module that consumes the root module from disk (replace github.com/netapp/ontap-mcp => ../), so root dependency bumps propagate into its indirect requirements; bump them in the same PR or `just lint` breaks there",
       "matchManagers": ["gomod"],
       "matchFileNames": ["integration/go.mod"],
