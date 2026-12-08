@@ -46,6 +46,12 @@ func TestSnapMirror(t *testing.T) {
 			verifyAPI:        ontapVerifier{api: "api/svm/svms?name=" + rn("dtsvm"), validationFunc: createObject},
 		},
 		{
+			name:             "Create SVM peer",
+			input:            "Create the SVM peer relationship from the " + rn("srsvm") + " SVM on the " + Cluster + " cluster to the " + rn("dtsvm") + " SVM on the " + Cluster + " cluster",
+			expectedOntapErr: "",
+			verifyAPI:        ontapVerifier{api: "api/svm/peers?svm.name=" + rn("srsvm") + "&peer.svm.name=" + rn("dtsvm"), validationFunc: createObject},
+		},
+		{
 			name:             "Clean source volume",
 			input:            ClusterStr + "delete volume " + rn("srvol") + " in " + rn("srsvm") + " svm",
 			expectedOntapErr: "because it does not exist",

@@ -96,7 +96,7 @@ func (c *Client) fetchInterClusterLIFs(ctx context.Context, cluster string, node
 	}
 
 	if len(lifHomeNodeNames) < nodeCount {
-		return []string{}, fmt.Errorf("failed to find at least 1 intercluster LIFS for cluster=%s because it does not exist", cluster)
+		return []string{}, fmt.Errorf("cluster %s has enabled and up intercluster LIFs on only %d of %d node(s); every node needs at least one enabled and up intercluster LIF, otherwise volumes on that node cannot be replicated", cluster, len(lifHomeNodeNames), nodeCount)
 	}
 
 	return icls, nil

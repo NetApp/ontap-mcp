@@ -171,7 +171,8 @@ func (a *App) checkReplication(
 
 	sameCluster := sourceCanonical == destinationCanonical
 	var sourceRemote, destinationRemote ontap.Remote
-	var sourceInfoErr, destinationInfoErr error
+	var sourceInfoErr, destinationInfoErr, sourcePeerErr, destinationPeerErr error
+	var sourcePeers, destinationPeers []rest.ClusterPeer
 	if sameCluster {
 		sourceRemote, sourceInfoErr = sourceClient.GetClusterInfo(ctx)
 		destinationRemote, destinationInfoErr = sourceRemote, sourceInfoErr
@@ -206,28 +207,31 @@ func (a *App) checkReplication(
 		if destinationPeerName == "" {
 			destinationPeerName = sourceCanonical
 		}
-		sourcePeers, sourcePeerErr := sourceClient.GetClusterPeers(ctx, sourcePeerName)
+		sourcePeers, sourcePeerErr = sourceClient.GetClusterPeers(ctx, sourcePeerName)
 		addCheck(clusterPeerCheck("source", sourceCanonical, sourcePeerName, sourcePeers, sourcePeerErr))
-		destinationPeers, destinationPeerErr := destinationClient.GetClusterPeers(ctx, destinationPeerName)
+		destinationPeers, destinationPeerErr = destinationClient.GetClusterPeers(ctx, destinationPeerName)
 		addCheck(clusterPeerCheck("destination", destinationCanonical, destinationPeerName, destinationPeers, destinationPeerErr))
 	}
 
 	if args.checkSVMPeer {
-		sourcePeerCluster := destinationRemote.Name
-		destinationPeerCluster := sourceRemote.Name
+		sourcePeerClusterName := destinationRemote.Name
+		destinationPeerClusterName := sourceRemote.Name
 		if sameCluster {
-			sourcePeerCluster = sourceRemote.Name
-			destinationPeerCluster = sourceRemote.Name
+			sourcePeerClusterName = sourceRemote.Name
+			destinationPeerClusterName = sourceRemote.Name
 		}
-		if sourcePeerCluster == "" {
-			sourcePeerCluster = destinationCanonical
+
+		//nolint:gosec // G602 false positive: guarded slice access.
+		if len(sourcePeers) == 1 && sourcePeers[0].Name != "" {
+			sourcePeerClusterName = sourcePeers[0].Name
 		}
-		if destinationPeerCluster == "" {
-			destinationPeerCluster = sourceCanonical
+		//nolint:gosec // G602 false positive: guarded slice access.
+		if len(destinationPeers) == 1 && destinationPeers[0].Name != "" {
+			destinationPeerClusterName = destinationPeers[0].Name
 		}
-		sourceSVMPeers, sourceSVMPeerErr := sourceClient.GetSVMPeers(ctx, args.sourceSVM, sourcePeerCluster, args.destinationSVM)
+		sourceSVMPeers, sourceSVMPeerErr := sourceClient.GetSVMPeers(ctx, args.sourceSVM, sourcePeerClusterName, args.destinationSVM)
 		addCheck(svmPeerCheck("source", sourceCanonical, args.sourceSVM, args.destinationSVM, sourceSVMPeers, sourceSVMPeerErr))
-		destinationSVMPeers, destinationSVMPeerErr := destinationClient.GetSVMPeers(ctx, args.destinationSVM, destinationPeerCluster, args.sourceSVM)
+		destinationSVMPeers, destinationSVMPeerErr := destinationClient.GetSVMPeers(ctx, args.destinationSVM, destinationPeerClusterName, args.sourceSVM)
 		addCheck(svmPeerCheck("destination", destinationCanonical, args.destinationSVM, args.sourceSVM, destinationSVMPeers, destinationSVMPeerErr))
 	}
 

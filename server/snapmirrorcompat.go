@@ -10,6 +10,11 @@ import (
 // xdpReleaseOrder and xdpCompatibilityRows reproduce the directional unified
 // replication (XDP) matrix published by NetApp on 2026-04-17:
 // https://docs.netapp.com/us-en/ontap/data-protection/compatible-ontap-versions-snapmirror-concept.html
+// Note: The documentation states that "Interoperability is bidirectional", but the following four pairs are treated as unsupported because the documentation contradicts itself:
+//   - 9.18.1 <-> 9.13.0
+//   - 9.17.1 <-> 9.13.0
+//   - 9.16.1 <-> 9.13.0
+//   - 9.16.0 <-> 9.15.0
 var xdpReleaseOrder = []string{
 	"9.19.1", "9.18.1", "9.17.1", "9.16.1", "9.16.0", "9.15.1", "9.15.0", "9.14.1",
 	"9.14.0", "9.13.1", "9.13.0", "9.12.1", "9.12.0", "9.11.1", "9.11.0", "9.10.1",
