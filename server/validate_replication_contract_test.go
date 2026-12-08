@@ -247,6 +247,7 @@ func TestValidateReplicationContractRequiresEndpointsForSameCluster(t *testing.T
 		"destination_cluster_name": contractCluster,
 	})
 	assert.True(t, isErr)
+	assert.Contains(t, text, "must be different")
 	assert.Contains(t, text, "requires source_svm/destination_svm or source.path/destination.path")
 }
 

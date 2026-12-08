@@ -56,6 +56,7 @@ func newValidateReplication(p tool.ValidateReplicationParams) (validateReplicati
 	if args.destinationCluster == "" {
 		return validateReplicationArgs{}, errors.New("destination_cluster_name is required")
 	}
+
 	if (args.sourceSVM == "") != (args.destinationSVM == "") {
 		return validateReplicationArgs{}, errors.New("source_svm and destination_svm must be provided together")
 	}
