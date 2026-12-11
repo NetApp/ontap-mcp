@@ -26,11 +26,15 @@ func TestNewValidateReplication(t *testing.T) {
 	}{
 		{name: "missing source", params: tool.ValidateReplicationParams{DestinationCluster: "b"}, wantErr: "source_cluster_name is required"},
 		{name: "missing destination", params: tool.ValidateReplicationParams{SourceCluster: "a"}, wantErr: "destination_cluster_name is required"},
-		{name: "same cluster", params: tool.ValidateReplicationParams{SourceCluster: "A", DestinationCluster: "a"}, wantErr: "must be different"},
+		{name: "same cluster without endpoints", params: tool.ValidateReplicationParams{SourceCluster: "A", DestinationCluster: "a"}, wantErr: "requires source_svm/destination_svm or source.path/destination.path"},
 		{name: "only source SVM", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourceSVM: "svm-a"}, wantErr: "must be provided together"},
 		{name: "only destination SVM", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", DestinationSVM: "svm-b"}, wantErr: "must be provided together"},
 		{name: "clusters only", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b"}},
 		{name: "paired SVMs", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourceSVM: "svm-a", DestinationSVM: "svm-b"}},
+		{name: "same cluster with paired SVMs", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "a", SourceSVM: "svm-a", DestinationSVM: "svm-b"}},
+		{name: "paired volume paths", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "svm-a:vol-a", DestinationPath: "svm-b:vol-b"}},
+		{name: "unpaired paths", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "svm-a:vol-a"}, wantErr: "must be provided together"},
+		{name: "invalid path", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "vol-a", DestinationPath: "svm-b:vol-b"}, wantErr: "format <svm>:<volume>"},
 	}
 
 	for _, test := range tests {
@@ -63,8 +67,8 @@ func TestValidateReplicationSuccess(t *testing.T) {
 	if !response.CanReplicate {
 		t.Fatalf("CanReplicate = false; missing prerequisites: %v", response.MissingPrerequisites)
 	}
-	if len(response.Checks) != 9 {
-		t.Fatalf("got %d checks, want 9", len(response.Checks))
+	if len(response.Checks) != 11 {
+		t.Fatalf("got %d checks, want 11", len(response.Checks))
 	}
 	if len(response.MissingPrerequisites) != 0 {
 		t.Fatalf("missing prerequisites = %v, want none", response.MissingPrerequisites)
@@ -192,6 +196,8 @@ func replicationFixture(path string, source, failing bool) string {
 	switch path {
 	case "/api/cluster":
 		return `{"name":"` + clusterName + `","version":{` + version + `}}`
+	case "/api/svm/svms":
+		return `{"records":[{"name":"svm"}],"num_records":1}`
 	case "/api/network/ip/interfaces":
 		if failing && source {
 			return `{"records":[],"num_records":0}`
