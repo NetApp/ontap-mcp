@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/alecthomas/kong"
 	"github.com/netapp/ontap-mcp/config"
@@ -31,12 +32,25 @@ type CLI struct {
 }
 
 type StartCmd struct {
-	Host           string `default:"localhost" help:"Listening address"`
-	Port           int    `default:"8080" help:"Listening port" env:"ONTAP_MCP_PORT"`
-	InspectTraffic bool   `default:"false" help:"Inspect MCP HTTP traffic"`
-	ReadOnly       bool   `default:"false" help:"Run MCP in read-only mode. This disables all tool calls that modify ONTAP state."`
-	Stateless      bool   `default:"false" help:"Run in stateless mode (no mcp-session-id header validation). Required when deploying behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
-	JSONResponse   bool   `default:"false" help:"Respond with application/json instead of text/event-stream. Required when deploying behind proxies or gateways that do not relay SSE/chunked responses, e.g. on-premises data gateways."`
+	Host            string        `default:"localhost" help:"Listening address"`
+	Port            int           `default:"8080" help:"Listening port" env:"ONTAP_MCP_PORT"`
+	InspectTraffic  bool          `default:"false" help:"Inspect MCP HTTP traffic"`
+	ReadOnly        bool          `default:"false" help:"Run MCP in read-only mode. This disables all tool calls that modify ONTAP state."`
+	Stateless       bool          `default:"false" help:"Run in stateless mode (no mcp-session-id header validation). Required when deploying behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
+	JSONResponse    bool          `default:"false" help:"Respond with application/json instead of text/event-stream. Required when deploying behind proxies or gateways that do not relay SSE/chunked responses, e.g. on-premises data gateways."`
+	ListDeadline    time.Duration `default:"20s" help:"Time limit for list_registered_clusters."`
+	ListConcurrency int           `default:"50" help:"Clusters list_registered_clusters checks at once. Each check can run a credentials script, so lower it if those scripts call a rate-limited service."`
+}
+
+// Validate rejects non-positive list limits; kong calls it before Run.
+func (a *StartCmd) Validate() error {
+	if a.ListDeadline <= 0 {
+		return fmt.Errorf("--list-deadline must be positive, got %s", a.ListDeadline)
+	}
+	if a.ListConcurrency <= 0 {
+		return fmt.Errorf("--list-concurrency must be positive, got %d", a.ListConcurrency)
+	}
+	return nil
 }
 
 func (a *StartCmd) Run(cli *CLI) error {
@@ -61,13 +75,15 @@ func (a *StartCmd) Run(cli *CLI) error {
 	}
 
 	opts := server.Options{
-		Host:           cli.Start.Host,
-		Port:           cli.Start.Port,
-		InspectTraffic: cli.Start.InspectTraffic,
-		ReadOnly:       cli.Start.ReadOnly,
-		Stateless:      cli.Start.Stateless,
-		JSONResponse:   cli.Start.JSONResponse,
-		ToolMode:       cli.ToolMode,
+		Host:            cli.Start.Host,
+		Port:            cli.Start.Port,
+		InspectTraffic:  cli.Start.InspectTraffic,
+		ReadOnly:        cli.Start.ReadOnly,
+		Stateless:       cli.Start.Stateless,
+		JSONResponse:    cli.Start.JSONResponse,
+		ToolMode:        cli.ToolMode,
+		ListDeadline:    cli.Start.ListDeadline,
+		ListConcurrency: cli.Start.ListConcurrency,
 	}
 
 	app, err := server.NewApp(cfg, opts, logger)

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/netapp/ontap-mcp/assert"
 )
@@ -494,9 +495,9 @@ Pollers:
 	assert.Equal(t, skippedNames(cfg), []string{"10.113.13.61", "netapp_01", "unix"})
 }
 
-// TestReadConfig_SwitchesDoNotFilter pins the current scope: only collectors
-// decide whether a poller is kept. disabled and enabled are not applied.
-func TestReadConfig_SwitchesDoNotFilter(t *testing.T) {
+// TestReadConfig_DisabledFiltersButEnabledDoesNot pins the current scope:
+// disabled: true drops a poller, enabled is not applied.
+func TestReadConfig_DisabledFiltersButEnabledDoesNot(t *testing.T) {
 	yamlContent := `
 Pollers:
   disabled-poller:
@@ -511,8 +512,10 @@ Pollers:
 	cfg, err := ReadConfig(writeConfig(t, yamlContent))
 	assert.Nil(t, err)
 
-	assert.Equal(t, cfg.PollersOrdered, []string{"disabled-poller", "enabled-false"})
-	assert.Equal(t, len(cfg.Skipped), 0)
+	assert.Equal(t, cfg.PollersOrdered, []string{"enabled-false"})
+	assert.Equal(t, cfg.Skipped["disabled-poller"], SkipReasonDisabled)
+	_, ok := cfg.Pollers["disabled-poller"]
+	assert.False(t, ok)
 }
 
 func TestReadConfig_NoCollectorsKeepsAllPollers(t *testing.T) {
@@ -686,4 +689,30 @@ Pollers:
 	assert.Equal(t, cfg.Skipped["u"], SkipReasonNotONTAP)
 	assert.Equal(t, cfg.Skipped["nofile"], SkipReasonNoAddr)
 	assert.Equal(t, len(cfg.PollersOrdered), 0)
+}
+func TestParseClientTimeout(t *testing.T) {
+	tests := []struct {
+		value   string
+		want    time.Duration
+		wantErr bool
+	}{
+		{value: "", want: DefaultClientTimeout},
+		{value: "30s", want: 30 * time.Second},
+		{value: "1m", want: time.Minute},
+		{value: "30", want: 30 * time.Second},
+		{value: " 45 ", want: 45 * time.Second},
+		{value: "0", want: DefaultClientTimeout, wantErr: true},
+		{value: "0s", want: DefaultClientTimeout, wantErr: true},
+		{value: "-5s", want: DefaultClientTimeout, wantErr: true},
+		{value: "junk", want: DefaultClientTimeout, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			p := &Poller{ClientTimeout: tt.value}
+			got, err := p.ParseClientTimeout()
+			assert.Equal(t, got, tt.want)
+			assert.Equal(t, err != nil, tt.wantErr)
+			assert.Equal(t, p.Timeout(), tt.want)
+		})
+	}
 }

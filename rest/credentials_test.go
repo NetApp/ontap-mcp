@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -356,9 +357,8 @@ echo "this is not valid yaml: {"
 		t.Fatal("executeCredentialsScript() expected YAML parse error, got nil")
 	}
 
-	errStr := err.Error()
-	if !strings.Contains(errStr, "parse") && !strings.Contains(errStr, "YAML") && !strings.Contains(errStr, "unmarshal") {
-		t.Errorf("executeCredentialsScript() error = %v, want YAML parse error", err)
+	if !strings.Contains(err.Error(), "script output invalid") {
+		t.Errorf("executeCredentialsScript() error = %v, want 'script output invalid' error", err)
 	}
 }
 
@@ -892,8 +892,8 @@ func TestLoadCredentialsFile_FileNotFound(t *testing.T) {
 		t.Fatal("loadCredentialsFile() expected error for nonexistent file, got nil")
 	}
 
-	if !strings.Contains(err.Error(), "failed to read") {
-		t.Errorf("loadCredentialsFile() error = %v, want 'failed to read' error", err)
+	if !strings.Contains(err.Error(), "file unreadable") {
+		t.Errorf("loadCredentialsFile() error = %v, want 'file unreadable' error", err)
 	}
 }
 
@@ -913,8 +913,8 @@ func TestLoadCredentialsFile_InvalidYAML(t *testing.T) {
 		t.Fatal("loadCredentialsFile() expected error for invalid YAML, got nil")
 	}
 
-	if !strings.Contains(err.Error(), "failed to parse") {
-		t.Errorf("loadCredentialsFile() error = %v, want 'failed to parse' error", err)
+	if !strings.Contains(err.Error(), "file invalid") {
+		t.Errorf("loadCredentialsFile() error = %v, want 'file invalid' error", err)
 	}
 }
 
@@ -1113,6 +1113,94 @@ echo "username: scriptuser"
 	}
 	if creds3.Password != "configpass" {
 		t.Errorf("Priority test: inline should win, got creds.Password = %v, want configpass", creds3.Password)
+	}
+}
+
+func TestCredentialsErrorsDoNotLeakSecrets(t *testing.T) {
+	hasBash(t)
+	const secret = "hunter2-do-not-leak"
+
+	writeFile := func(t *testing.T, name, content string, mode os.FileMode) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	runScript := func(t *testing.T, content string) error {
+		t.Helper()
+		path := writeFile(t, "creds.sh", content, 0700)
+		_, err := executeCredentialsScript(context.Background(), &config.Poller{
+			Addr:              "10.1.1.1",
+			CredentialsScript: config.CredentialsScript{Path: path},
+		})
+		return err
+	}
+
+	tests := []struct {
+		name    string
+		run     func(t *testing.T) error
+		wantMsg string
+	}{
+		{
+			name: "script stderr",
+			run: func(t *testing.T) error {
+				return runScript(t, "#!/bin/bash\necho 'password: "+secret+"' >&2\nexit 3\n")
+			},
+			wantMsg: "credentials: script failed: exit status 3",
+		},
+		{
+			name:    "broken yaml on stdout",
+			run:     func(t *testing.T) error { return runScript(t, "#!/bin/bash\necho '{password: "+secret+"'\n") },
+			wantMsg: "credentials: script output invalid",
+		},
+		{
+			name: "broken credentials file",
+			run: func(t *testing.T) error {
+				path := writeFile(t, "creds.yml", "Pollers:\n  c1:\n    password: "+secret+"\n   - [broken\n", 0600)
+				_, _, err := loadCredentialsFile(path, "c1")
+				return err
+			},
+			wantMsg: "credentials: file invalid",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.run(t)
+			if !errors.Is(err, ErrCredentials) {
+				t.Fatalf("error = %v, want it to wrap ErrCredentials", err)
+			}
+			if !strings.HasPrefix(err.Error(), tt.wantMsg) {
+				t.Errorf("error = %q, want prefix %q", err.Error(), tt.wantMsg)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error contains the secret: %s", err.Error())
+			}
+		})
+	}
+}
+
+func TestExecuteCredentialsScript_TimeoutReportsElapsed(t *testing.T) {
+	hasBash(t)
+	path := filepath.Join(t.TempDir(), "slow.sh")
+	//nolint:gosec // G306: Script needs to be executable
+	if err := os.WriteFile(path, []byte("#!/bin/bash\nsleep 10\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// The caller's 200ms deadline fires before the script's own 10s timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := executeCredentialsScript(ctx, &config.Poller{Addr: "10.1.1.1", CredentialsScript: config.CredentialsScript{Path: path}})
+
+	// sleep is a child of bash and keeps stdout open after bash is killed.
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("call took %v, want it to return soon after the deadline", elapsed)
+	}
+	if err == nil || !strings.HasPrefix(err.Error(), "credentials: script timed out after ") || strings.HasSuffix(err.Error(), "10s") {
+		t.Errorf("error = %v, want the measured run time, not the 10s script timeout", err)
 	}
 }
 
