@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -47,32 +48,39 @@ type Options struct {
 	JSONResponse   bool
 	ToolMode       string
 	TestHTTPClient *http.Client // Optional HTTP client for testing
+	// Zero values fall back to the list_registered_clusters defaults.
+	ListDeadline    time.Duration
+	ListConcurrency int
 }
 
 type App struct {
-	logger         *slog.Logger
-	cfg            *config.ONTAP
-	options        Options
-	locks          *lock.Map
-	catalog        catalog.APICatalog
-	catalogVersion string
-	jwksURI        string
-	algOverride    []string
-	scope          string
-	oauthEnabled   bool
-	audience       string
-	issuer         string
-	jwksMu         sync.RWMutex
-	jwksKeys       map[string]any
-	derivedAlgs    map[string]bool
-	keyAlg         map[string]string
-	jwksFetched    time.Time
-	jwksRefresh    singleflight.Group
-	httpClient     *http.Client
-	versionCache   sync.Map
-	clusterIndex   map[string]string // lowercase name → canonical config name
-	certFile       string
-	keyFile        string
+	logger          *slog.Logger
+	cfg             *config.ONTAP
+	options         Options
+	locks           *lock.Map
+	catalog         catalog.APICatalog
+	catalogVersion  string
+	jwksURI         string
+	algOverride     []string
+	scope           string
+	oauthEnabled    bool
+	audience        string
+	issuer          string
+	jwksMu          sync.RWMutex
+	jwksKeys        map[string]any
+	derivedAlgs     map[string]bool
+	keyAlg          map[string]string
+	jwksFetched     time.Time
+	jwksRefresh     singleflight.Group
+	httpClient      *http.Client
+	versionCache    sync.Map
+	clients         sync.Map          // canonical config name → *rest.Client
+	probeFailures   sync.Map          // canonical config name → probeFailure, read and written only by ListClusters
+	clusterIndex    map[string]string // lowercase name → canonical config name
+	certFile        string
+	keyFile         string
+	listDeadline    time.Duration
+	listConcurrency int
 }
 
 type cachedVersion struct {
@@ -157,23 +165,34 @@ func NewApp(cfg *config.ONTAP, o Options, logger *slog.Logger) (*App, error) {
 	}
 
 	app := &App{
-		cfg:          cfg,
-		logger:       logger,
-		options:      o,
-		locks:        lock.New(),
-		jwksURI:      jwksURI,
-		algOverride:  algOverride,
-		scope:        scope,
-		oauthEnabled: oauthEnabled,
-		audience:     audience,
-		issuer:       issuer,
-		jwksKeys:     make(map[string]any),
-		derivedAlgs:  make(map[string]bool),
-		keyAlg:       make(map[string]string),
-		httpClient:   httpClient,
-		clusterIndex: index,
-		certFile:     certFile,
-		keyFile:      keyFile,
+		cfg:             cfg,
+		logger:          logger,
+		options:         o,
+		locks:           lock.New(),
+		jwksURI:         jwksURI,
+		algOverride:     algOverride,
+		scope:           scope,
+		oauthEnabled:    oauthEnabled,
+		audience:        audience,
+		issuer:          issuer,
+		jwksKeys:        make(map[string]any),
+		derivedAlgs:     make(map[string]bool),
+		keyAlg:          make(map[string]string),
+		httpClient:      httpClient,
+		clusterIndex:    index,
+		certFile:        certFile,
+		keyFile:         keyFile,
+		listDeadline:    cmp.Or(o.ListDeadline, defaultListDeadline),
+		listConcurrency: cmp.Or(o.ListConcurrency, defaultListConcurrency),
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(cfg.Pollers)) {
+		if _, err := cfg.Pollers[name].ParseClientTimeout(); err != nil {
+			logger.Warn("ignoring client_timeout, using default",
+				slog.String("poller", name),
+				slog.Duration("default", config.DefaultClientTimeout),
+				slog.String("error", err.Error()))
+		}
 	}
 
 	// When OAuth is enabled, pre-warm the JWKS so a misconfigured issuer fails
@@ -489,15 +508,20 @@ func (a *App) runHTTPServer(server *mcp.Server) {
 	a.logger.Info("mcp server shutdown gracefully")
 }
 
-type clusterInfo struct {
-	Name         string `json:"name"`
-	ONTAPVersion string `json:"ontap_version"`
-	Model        string `json:"model"`
-}
-
 func (a *App) resolveCluster(input string) (string, bool) {
 	canonical, ok := a.clusterIndex[strings.ToLower(input)]
 	return canonical, ok
+}
+
+// cachedRemote returns the cluster info cached within versionCacheTTL for a canonical cluster name.
+func (a *App) cachedRemote(canonical string) (ontap.Remote, bool) {
+	if cached, ok := a.versionCache.Load(canonical); ok {
+		cv := cached.(cachedVersion)
+		if time.Since(cv.fetched) < versionCacheTTL {
+			return cv.remote, true
+		}
+	}
+	return ontap.Remote{}, false
 }
 
 func (a *App) getClusterRemote(ctx context.Context, cluster string) (ontap.Remote, error) {
@@ -506,11 +530,8 @@ func (a *App) getClusterRemote(ctx context.Context, cluster string) (ontap.Remot
 		return ontap.Remote{}, fmt.Errorf("cluster %s not found", cluster)
 	}
 
-	if cached, ok := a.versionCache.Load(canonical); ok {
-		cv := cached.(cachedVersion)
-		if time.Since(cv.fetched) < versionCacheTTL {
-			return cv.remote, nil
-		}
+	if remote, ok := a.cachedRemote(canonical); ok {
+		return remote, nil
 	}
 
 	client, err := a.getClient(cluster)
@@ -525,39 +546,17 @@ func (a *App) getClusterRemote(ctx context.Context, cluster string) (ontap.Remot
 	return remote, nil
 }
 
-func (a *App) getClusterVersion(ctx context.Context, cluster string) (string, string, error) {
+func (a *App) getClusterVersion(ctx context.Context, cluster string) (string, error) {
 	remote, err := a.getClusterRemote(ctx, cluster)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	ver := fmt.Sprintf("%d.%d", remote.Version.Generation, remote.Version.Major)
-	return ver, remote.Model, nil
+	return shortVersion(remote), nil
 }
 
-func (a *App) ListClusters(ctx context.Context, _ *mcp.CallToolRequest, _ tool.ListClusterParams) (*mcp.CallToolResult, any, error) {
-	clusters := slices.Clone(a.cfg.PollersOrdered)
-	slices.Sort(clusters)
-
-	infos := make([]clusterInfo, 0, len(clusters))
-	for _, name := range clusters {
-		ver, model, err := a.getClusterVersion(ctx, name)
-		if err != nil {
-			a.logger.Warn("failed to fetch cluster info", slog.String("cluster", name), slog.String("error", err.Error()))
-			infos = append(infos, clusterInfo{Name: name})
-			continue
-		}
-		infos = append(infos, clusterInfo{Name: name, ONTAPVersion: ver, Model: model})
-	}
-
-	data, err := json.Marshal(infos)
-	if err != nil {
-		return errorResult(err), nil, err
-	}
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{
-			&mcp.TextContent{Text: string(data)},
-		},
-	}, nil, nil
+// shortVersion formats a cluster's ONTAP version as generation.major, e.g. 9.16.
+func shortVersion(remote ontap.Remote) string {
+	return fmt.Sprintf("%d.%d", remote.Version.Generation, remote.Version.Major)
 }
 
 func (a *App) ListOntapEndpoints(_ context.Context, _ *mcp.CallToolRequest, p tool.ListEndpointsParams) (*mcp.CallToolResult, any, error) {
@@ -621,7 +620,7 @@ func (a *App) DescribeOntapEndpoint(ctx context.Context, _ *mcp.CallToolRequest,
 
 	var versionNote string
 	if p.Cluster != "" {
-		if ontapVer, _, err := a.getClusterVersion(ctx, p.Cluster); err == nil {
+		if ontapVer, err := a.getClusterVersion(ctx, p.Cluster); err == nil {
 			ep = ep.FilterByVersion(ontapVer)
 			versionNote = ", filtered for ONTAP " + ontapVer
 		}
@@ -759,7 +758,7 @@ func (a *App) OntapGet(ctx context.Context, _ *mcp.CallToolRequest, p tool.Ontap
 		params.Set("max_records", strconv.Itoa(p.MaxRecords))
 	}
 	// ignore_unknown_fields was introduced in ONTAP 9.11. skip for older clusters.
-	ver, _, _ := a.getClusterVersion(ctx, p.Cluster)
+	ver, _ := a.getClusterVersion(ctx, p.Cluster)
 	if ver == "" || catalog.CompareVersions(ver, "9.11") >= 0 {
 		params.Set("ignore_unknown_fields", "true")
 	}
@@ -940,10 +939,17 @@ func (a *App) getClient(cluster string) (*rest.Client, error) {
 		return nil, fmt.Errorf("cluster %s not found", cluster)
 	}
 	poller := a.cfg.Pollers[canonical]
+	var c *rest.Client
 	if a.options.TestHTTPClient != nil {
-		return rest.NewWithClient(poller, a.options.TestHTTPClient), nil
+		c = rest.NewWithClient(poller, a.options.TestHTTPClient)
+	} else {
+		c = rest.New(poller)
 	}
-	return rest.New(poller), nil
+	actual, _ := a.clients.LoadOrStore(canonical, c)
+	client := actual.(*rest.Client)
+	// ASUP counts one version tag per tool call.
+	client.RequestTag()
+	return client, nil
 }
 
 var (

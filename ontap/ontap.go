@@ -17,6 +17,9 @@ type ClusterError struct {
 }
 
 func (o ClusterError) Error() string {
+	if o.Err.Message == "" {
+		return fmt.Sprintf("HTTP %d", o.StatusCode)
+	}
 	return fmt.Sprintf("message: %s code: %s", o.Err.Message, o.Err.Code)
 }
 

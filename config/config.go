@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
@@ -55,6 +58,8 @@ func ReadConfig(path string) (*ONTAP, error) {
 	cfg.Skipped = make(map[string]string)
 	for name, poller := range cfg.Pollers {
 		switch {
+		case poller.IsDisabled:
+			cfg.Skipped[name] = SkipReasonDisabled
 		case !poller.IsONTAP():
 			cfg.Skipped[name] = SkipReasonNotONTAP
 		case poller.Addr == "":
@@ -71,6 +76,9 @@ func ReadConfig(path string) (*ONTAP, error) {
 
 	return &cfg, nil
 }
+
+// SkipReasonDisabled is the ONTAP.Skipped reason for a poller marked disabled: true.
+const SkipReasonDisabled = "disabled"
 
 // SkipReasonNotONTAP is the ONTAP.Skipped reason for a poller without ONTAP collectors.
 const SkipReasonNotONTAP = "no ONTAP collectors"
@@ -127,6 +135,36 @@ func (p *Poller) applyDefaults(defaults *Poller) error {
 // (nil) field as false.
 func (p *Poller) InsecureTLS() bool {
 	return p.UseInsecureTLS != nil && *p.UseInsecureTLS
+}
+
+// DefaultClientTimeout is the per-request timeout used when client_timeout is unset or invalid.
+const DefaultClientTimeout = 2 * time.Minute
+
+// ParseClientTimeout parses client_timeout as a duration (30s) or, as in Harvest, seconds (30).
+// Empty gives DefaultClientTimeout; zero, negative or invalid values give it with an error.
+func (p *Poller) ParseClientTimeout() (time.Duration, error) {
+	s := strings.TrimSpace(p.ClientTimeout)
+	if s == "" {
+		return DefaultClientTimeout, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		secs, aErr := strconv.Atoi(s)
+		if aErr != nil {
+			return DefaultClientTimeout, fmt.Errorf("invalid client_timeout %q: want a duration such as 30s or a number of seconds", p.ClientTimeout)
+		}
+		d = time.Duration(secs) * time.Second
+	}
+	if d <= 0 {
+		return DefaultClientTimeout, fmt.Errorf("invalid client_timeout %q: must be positive", p.ClientTimeout)
+	}
+	return d, nil
+}
+
+// Timeout returns the effective client_timeout, falling back to DefaultClientTimeout.
+func (p *Poller) Timeout() time.Duration {
+	d, _ := p.ParseClientTimeout()
+	return d
 }
 
 type ONTAP struct {

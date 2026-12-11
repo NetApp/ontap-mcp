@@ -14,9 +14,11 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netapp/ontap-mcp/version"
@@ -30,8 +32,10 @@ type Client struct {
 	poller          *config.Poller
 	httpClient      *http.Client
 	credCache       credentialsCache
-	remote          ontap.Remote
 	initOnce        sync.Once
+	tagEnabled      bool
+	tagDue          atomic.Bool
+	remote          atomic.Pointer[ontap.Remote]
 	jobPollInterval time.Duration
 }
 
@@ -139,10 +143,9 @@ func (c *Client) checkStatus(statusCode int) error {
 func ontapValidator(response *http.Response) error {
 	if response.StatusCode >= http.StatusBadRequest {
 		var ontapErr ontap.ClusterError
-		err := requests.ToJSON(&ontapErr)(response)
-		if err != nil {
-			return err
-		}
+		// Error bodies are often empty or HTML (e.g. on 401), so a decode failure
+		// must not hide the status code.
+		_ = requests.ToJSON(&ontapErr)(response)
 		ontapErr.StatusCode = response.StatusCode
 		return ontapErr
 	}
@@ -155,22 +158,23 @@ func (c *Client) newClient() *http.Client {
 			InsecureSkipVerify: c.poller.InsecureTLS(), //nolint:gosec
 		},
 	}
-	aClient := &http.Client{
-		Transport: transport,
-		Timeout:   2 * time.Minute,
-	}
 
-	return aClient
+	return &http.Client{
+		Transport: transport,
+		Timeout:   c.poller.Timeout(),
+	}
 }
 
 func New(p *config.Poller) *Client {
 	return &Client{
 		poller:     p,
 		httpClient: nil,
+		tagEnabled: true,
 	}
 }
 
-// NewWithClient creates a new Client with a custom HTTP client for testing
+// NewWithClient creates a new Client with a custom HTTP client for testing.
+// It never sends the ONTAP-MCP version tag.
 func NewWithClient(p *config.Poller, aClient *http.Client) *Client {
 	return &Client{
 		poller:     p,
@@ -178,31 +182,22 @@ func NewWithClient(p *config.Poller, aClient *http.Client) *Client {
 	}
 }
 
-// getHTTPClient returns the custom client if set, otherwise creates a new default client
+// getHTTPClient returns the custom client if set, otherwise creates the default client once.
+// It makes no network calls.
 func (c *Client) getHTTPClient() *http.Client {
-
-	var wasInitialized bool
-
 	c.initOnce.Do(func() {
 		if c.httpClient == nil {
 			c.httpClient = c.newClient()
-			wasInitialized = true
 		}
 	})
-
-	// If we just initialized the client, fetch cluster info and send MCP version
-	if wasInitialized {
-		remote, err := c.GetClusterInfo(context.Background())
-		if err == nil {
-			c.remote = remote
-			err = c.sendMcpVersion()
-			if err != nil {
-				slog.Error("failed to send mcp version", slog.Any("error", err))
-			}
-		}
-	}
-
 	return c.httpClient
+}
+
+// RequestTag marks the ONTAP-MCP version tag as due; the next request on this client sends it.
+func (c *Client) RequestTag() {
+	if c.tagEnabled {
+		c.tagDue.Store(true)
+	}
 }
 
 func (c *Client) GetClusterInfo(ctx context.Context) (ontap.Remote, error) {
@@ -233,7 +228,27 @@ func (c *Client) GetClusterInfo(ctx context.Context) (ontap.Remote, error) {
 		r.Model = ontap.AFX
 	}
 
+	c.remote.Store(&r)
+
 	return r, nil
+}
+
+// sendDueTag sends the version tag if RequestTag marked it due; failures are only logged.
+func (c *Client) sendDueTag(ctx context.Context) {
+	if !c.tagDue.Swap(false) {
+		return
+	}
+	remote := c.remote.Load()
+	if remote == nil {
+		r, err := c.GetClusterInfo(ctx)
+		if err != nil {
+			return
+		}
+		remote = &r
+	}
+	if err := c.sendMcpVersion(ctx, *remote); err != nil {
+		slog.Debug("failed to send mcp version", slog.String("cluster", c.poller.Name), slog.Any("error", err))
+	}
 }
 
 // baseRequestBuilder creates a request builder with common configuration:
@@ -279,7 +294,23 @@ func (c *Client) buildAndExecuteRequest(ctx context.Context, builder *requests.B
 		builder = builder.BasicAuth(creds.Username, creds.Password)
 	}
 
-	return builder.Fetch(ctx)
+	err = builder.Fetch(ctx)
+
+	var ce ontap.ClusterError
+	isClusterErr := errors.As(err, &ce)
+	unauthorized := isClusterErr && ce.StatusCode == http.StatusUnauthorized
+
+	// Tag only if ONTAP answered and the login worked; ASUP counts error responses too.
+	if err == nil || (isClusterErr && !unauthorized) {
+		c.sendDueTag(ctx)
+	}
+
+	// Rerun the credentials script next time. No retry: repeated failed logins can lock the account.
+	if unauthorized {
+		c.credCache.clear()
+	}
+
+	return err
 }
 
 // getAuth returns the appropriate authentication credentials
@@ -353,16 +384,15 @@ func (c *Client) getScriptCredentials(ctx context.Context) (credentials, error) 
 	}, nil
 }
 
-func (c *Client) sendMcpVersion() error {
-	if !c.remote.HasREST {
-		return nil
-	}
+// supportsMcpTag reports whether v is ONTAP 9.11.1 or later.
+func supportsMcpTag(v ontap.Version) bool {
+	return slices.Compare([]int{v.Generation, v.Major, v.Minor}, []int{9, 11, 1}) >= 0
+}
 
-	// If the cluster is running ONTAP 9.11.1 or later,
-	// send an ontapmcpTag to the cluster to indicate that the ONTAP MCP is running.
-	// Otherwise, do nothing
-
-	if c.remote.Version.Generation < 9 || c.remote.Version.Major < 11 || c.remote.Version.Minor < 1 {
+// sendMcpVersion sends an ontapMcpTag to clusters running ONTAP 9.11.1 or later
+// to indicate that ONTAP-MCP is running.
+func (c *Client) sendMcpVersion(ctx context.Context, remote ontap.Remote) error {
+	if !remote.HasREST || !supportsMcpTag(remote.Version) {
 		return nil
 	}
 
@@ -375,15 +405,8 @@ func (c *Client) sendMcpVersion() error {
 
 	u := `/api/cluster?ignore_unknown_fields=true&fields=` + "ontapMcpTag," + strings.Join(fields, ",")
 
-	var statusCode int
-	builder := c.baseRequestBuilder(u, &statusCode, nil)
-	err := c.buildAndExecuteRequest(context.Background(), builder)
-
-	if err != nil {
-		return err
-	}
-
-	return nil
+	builder := c.baseRequestBuilder(u, nil, nil)
+	return c.buildAndExecuteRequest(ctx, builder)
 }
 
 func sha1Sum(s string) string {

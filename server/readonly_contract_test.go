@@ -47,14 +47,14 @@ func TestListClustersContract(t *testing.T) {
 		},
 		{
 			// One unreachable or failing cluster must not hide the others.
-			name:  "a failing cluster is listed without version",
+			name:  "a failing cluster is listed with its error",
 			order: []string{"good", "bad"},
 			scripts: map[string][]exchange{
 				"good": {clusterGET(cdot)},
 				"bad": {{method: http.MethodGet, path: "/api/cluster?fields=*", status: http.StatusUnauthorized,
 					resp: `{"error":{"message":"not authorized for that command","code":"6"}}`}},
 			},
-			wantText: `[{"name":"bad","ontap_version":"","model":""},{"name":"good","ontap_version":"9.16","model":"cdot"}]`,
+			wantText: `[{"name":"bad","ontap_version":"","model":"","error":"HTTP 401"},{"name":"good","ontap_version":"9.16","model":"cdot"}]`,
 		},
 	}
 
