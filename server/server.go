@@ -205,7 +205,7 @@ func (a *App) StartServer() {
 	}
 	switch {
 	case a.options.Stateless:
-		a.logger.Info("MCP server is running in stateless mode; mcp-session-id header validation is disabled")
+		a.logger.Info("MCP server is running in stateless mode; no MCP sessions are kept")
 	case a.options.SessionTimeout > 0:
 		a.logger.Info("idle MCP sessions will be closed", slog.Duration("session_timeout", a.options.SessionTimeout))
 	default:
