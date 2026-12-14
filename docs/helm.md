@@ -155,6 +155,15 @@ The server keeps per-session MCP state in-process. If you scale
 `replicaCount` above `1`, also add `--stateless` to `extraArgs` and make sure
 your `Service` or `Ingress` does not rely on sticky sessions.
 
+`--stateless` is recommended for single-replica installs too. It keeps no
+per-client sessions, so clients that never end their sessions cannot grow
+server memory:
+
+```yaml
+extraArgs:
+  - --stateless
+```
+
 ## Upgrade
 
 ```bash

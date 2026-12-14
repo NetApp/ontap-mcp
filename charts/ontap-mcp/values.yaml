@@ -58,8 +58,10 @@ service:
   port: 8080
 
 # -- Extra CLI flags appended after `start --port <port> --host 0.0.0.0`, e.g.
-# `--read-only`, `--stateless`, `--json-response`, `--inspect-traffic`,
-# `--log-level debug`. See `docs/install.md` for what each flag does.
+# `--read-only`, `--stateless` (recommended), `--session-timeout 1h`,
+# `--json-response`, `--inspect-traffic`, `--log-level debug`. The session
+# timeout can also be set with `ONTAP_MCP_SESSION_TIMEOUT` in `extraEnv`.
+# See `docs/install.md` for what each flag does.
 extraArgs: []
 
 # -- Extra environment variables for the container, in the plain
