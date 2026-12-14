@@ -10,7 +10,6 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/netapp/ontap-mcp v0.0.0
 	github.com/openai/openai-go/v3 v3.111.0
-	github.com/openai/openai-go/v4 v4.3.0
 )
 
 require (
