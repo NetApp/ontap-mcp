@@ -36,9 +36,9 @@ type StartCmd struct {
 	Port           int           `default:"8080" help:"Listening port" env:"ONTAP_MCP_PORT"`
 	InspectTraffic bool          `default:"false" help:"Inspect MCP HTTP traffic"`
 	ReadOnly       bool          `default:"false" help:"Run MCP in read-only mode. This disables all tool calls that modify ONTAP state."`
-	Stateless      bool          `default:"false" help:"Run in stateless mode: keep no per-client MCP sessions (recommended). Also required behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
+	Stateless      bool          `default:"true" help:"Keep no per-client MCP sessions (default). Pass --stateless=false for stateful sessions. Also required behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
 	JSONResponse   bool          `default:"false" help:"Respond with application/json instead of text/event-stream. Required when deploying behind proxies or gateways that do not relay SSE/chunked responses, e.g. on-premises data gateways."`
-	SessionTimeout time.Duration `default:"24h" help:"Close MCP sessions that receive no requests for this long. 0 disables the timeout. Ignored with --stateless."`
+	SessionTimeout time.Duration `default:"24h" help:"With --stateless=false, close MCP sessions that receive no requests for this long. 0 disables the timeout. Has no effect in the default stateless mode."`
 }
 
 // Validate is called by kong after parsing.
