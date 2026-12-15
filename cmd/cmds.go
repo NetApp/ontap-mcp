@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/alecthomas/kong"
 	"github.com/netapp/ontap-mcp/config"
@@ -31,12 +32,34 @@ type CLI struct {
 }
 
 type StartCmd struct {
-	Host           string `default:"localhost" help:"Listening address"`
-	Port           int    `default:"8080" help:"Listening port" env:"ONTAP_MCP_PORT"`
-	InspectTraffic bool   `default:"false" help:"Inspect MCP HTTP traffic"`
-	ReadOnly       bool   `default:"false" help:"Run MCP in read-only mode. This disables all tool calls that modify ONTAP state."`
-	Stateless      bool   `default:"false" help:"Run in stateless mode (no mcp-session-id header validation). Required when deploying behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
-	JSONResponse   bool   `default:"false" help:"Respond with application/json instead of text/event-stream. Required when deploying behind proxies or gateways that do not relay SSE/chunked responses, e.g. on-premises data gateways."`
+	Host           string        `default:"localhost" help:"Listening address"`
+	Port           int           `default:"8080" help:"Listening port" env:"ONTAP_MCP_PORT"`
+	InspectTraffic bool          `default:"false" help:"Inspect MCP HTTP traffic"`
+	ReadOnly       bool          `default:"false" help:"Run MCP in read-only mode. This disables all tool calls that modify ONTAP state."`
+	Stateless      bool          `default:"false" help:"Run in stateless mode: keep no per-client MCP sessions (recommended). Also required behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
+	JSONResponse   bool          `default:"false" help:"Respond with application/json instead of text/event-stream. Required when deploying behind proxies or gateways that do not relay SSE/chunked responses, e.g. on-premises data gateways."`
+	SessionTimeout time.Duration `default:"24h" help:"Close MCP sessions that receive no requests for this long. 0 disables the timeout. Ignored with --stateless."`
+}
+
+// Validate is called by kong after parsing.
+func (a *StartCmd) Validate() error {
+	if a.SessionTimeout < 0 {
+		return fmt.Errorf("--session-timeout must be 0 (disabled) or positive, got %s", a.SessionTimeout)
+	}
+	return nil
+}
+
+func (a *StartCmd) serverOptions(toolMode string) server.Options {
+	return server.Options{
+		Host:           a.Host,
+		Port:           a.Port,
+		InspectTraffic: a.InspectTraffic,
+		ReadOnly:       a.ReadOnly,
+		Stateless:      a.Stateless,
+		JSONResponse:   a.JSONResponse,
+		SessionTimeout: a.SessionTimeout,
+		ToolMode:       toolMode,
+	}
 }
 
 func (a *StartCmd) Run(cli *CLI) error {
@@ -60,17 +83,7 @@ func (a *StartCmd) Run(cli *CLI) error {
 		logger.Warn("tool-mode values legacy and both are deprecated and will be removed in the next release; use multiplex", slog.String("tool_mode", cli.ToolMode))
 	}
 
-	opts := server.Options{
-		Host:           cli.Start.Host,
-		Port:           cli.Start.Port,
-		InspectTraffic: cli.Start.InspectTraffic,
-		ReadOnly:       cli.Start.ReadOnly,
-		Stateless:      cli.Start.Stateless,
-		JSONResponse:   cli.Start.JSONResponse,
-		ToolMode:       cli.ToolMode,
-	}
-
-	app, err := server.NewApp(cfg, opts, logger)
+	app, err := server.NewApp(cfg, a.serverOptions(cli.ToolMode), logger)
 	if err != nil {
 		return err
 	}
