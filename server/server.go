@@ -45,6 +45,7 @@ type Options struct {
 	ReadOnly       bool
 	Stateless      bool
 	JSONResponse   bool
+	SessionTimeout time.Duration
 	ToolMode       string
 	TestHTTPClient *http.Client // Optional HTTP client for testing
 }
@@ -202,8 +203,13 @@ func (a *App) StartServer() {
 	if a.options.ReadOnly {
 		a.logger.Info("MCP server is running in read-only mode; mutating operations are disabled")
 	}
-	if a.options.Stateless {
-		a.logger.Info("MCP server is running in stateless mode; mcp-session-id header validation is disabled")
+	switch {
+	case a.options.Stateless:
+		a.logger.Info("MCP server is running in stateless mode; no MCP sessions are kept")
+	case a.options.SessionTimeout > 0:
+		a.logger.Info("idle MCP sessions will be closed", slog.Duration("session_timeout", a.options.SessionTimeout))
+	default:
+		a.logger.Warn("session timeout is 0 (disabled); idle MCP sessions are never closed")
 	}
 	if a.options.JSONResponse {
 		a.logger.Info("MCP server is responding with application/json instead of text/event-stream")
@@ -423,7 +429,11 @@ func (a *App) newHTTPHandler(server *mcp.Server) http.Handler {
 
 	handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
-	}, &mcp.StreamableHTTPOptions{Stateless: a.options.Stateless, JSONResponse: a.options.JSONResponse})
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:      a.options.Stateless,
+		JSONResponse:   a.options.JSONResponse,
+		SessionTimeout: a.options.SessionTimeout,
+	})
 
 	if a.options.InspectTraffic {
 		prevHandler := handler
