@@ -43,11 +43,13 @@ func newTestIDP(t *testing.T) *testIDP {
 	idp := &testIDP{t: t, key: key}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{
+		if err := json.NewEncoder(w).Encode(map[string]string{
 			"issuer":         idp.srv.URL,
 			"jwks_uri":       idp.srv.URL + "/jwks",
 			"token_endpoint": idp.srv.URL + "/token",
-		})
+		}); err != nil {
+			idp.t.Errorf("encode OIDC configuration: %v", err)
+		}
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(rsaJWKS(t, "RS256", &key.PublicKey)))

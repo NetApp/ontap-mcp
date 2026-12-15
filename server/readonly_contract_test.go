@@ -271,7 +271,10 @@ func TestListQoSPoliciesContract(t *testing.T) {
 			if pt, _ := tt.args["policy_type"].(string); pt != "" {
 				key := `"` + strings.ToLower(pt) + `"`
 				for _, p := range slices.Concat(got.SVMPolicies, got.ClusterPolicies) {
-					raw, _ := json.Marshal(p)
+					raw, err := json.Marshal(p)
+					if err != nil {
+						t.Fatalf("failed to marshal data: %v", err)
+					}
 					if !strings.Contains(string(raw), key) {
 						t.Errorf("policy %s is not %s: %s", p.Name, pt, raw)
 					}
