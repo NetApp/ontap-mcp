@@ -2,11 +2,9 @@
 # See https://github.com/NetApp/ontap-mcp/blob/main/docs/install.md for
 # background on the server's runtime flags and configuration file.
 
+# -- Number of server pods. You can run more than one, unless you add
+# `--stateless=false` to `extraArgs`; then keep this at `1`.
 replicaCount: 1
-# -- The MCP server keeps per-session state in-process. Running more than one
-# replica requires the server-side session-affinity relaxation the binary
-# already ships for exactly this case: add `--stateless` via `extraArgs`
-# below, and put a Service/Ingress in front that doesn't need sticky sessions.
 
 image:
   repository: ghcr.io/netapp/ontap-mcp
@@ -57,9 +55,11 @@ service:
   # host (`localhost`) is unreachable from outside the pod.
   port: 8080
 
-# -- Extra CLI flags appended after `start --port <port> --host 0.0.0.0`, e.g.
-# `--read-only`, `--stateless`, `--json-response`, `--inspect-traffic`,
-# `--log-level debug`. See `docs/install.md` for what each flag does.
+# -- Extra CLI flags appended after `start --port <port> --host 0.0.0.0`,
+# e.g. `--read-only`, `--json-response`, `--inspect-traffic`,
+# `--log-level=debug`.
+# Each list item is passed as one argument, so write a flag that takes a
+# value as `--flag=value`. See `docs/install.md` for what each flag does.
 extraArgs: []
 
 # -- Extra environment variables for the container, in the plain

@@ -36,14 +36,18 @@ type StartCmd struct {
 	Port            int           `default:"8080" help:"Listening port" env:"ONTAP_MCP_PORT"`
 	InspectTraffic  bool          `default:"false" help:"Inspect MCP HTTP traffic"`
 	ReadOnly        bool          `default:"false" help:"Run MCP in read-only mode. This disables all tool calls that modify ONTAP state."`
-	Stateless       bool          `default:"false" help:"Run in stateless mode (no mcp-session-id header validation). Required when deploying behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
+	Stateless       bool          `default:"true" help:"Keep no per-client MCP sessions (default). Pass --stateless=false for stateful sessions. Also required behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
 	JSONResponse    bool          `default:"false" help:"Respond with application/json instead of text/event-stream. Required when deploying behind proxies or gateways that do not relay SSE/chunked responses, e.g. on-premises data gateways."`
+	SessionTimeout  time.Duration `default:"24h" help:"With --stateless=false, close MCP sessions that receive no requests for this long. 0 disables the timeout. Has no effect in the default stateless mode."`
 	ListDeadline    time.Duration `default:"20s" help:"Time limit for list_registered_clusters."`
 	ListConcurrency int           `default:"50" help:"Clusters list_registered_clusters checks at once. Each check can run a credentials script, so lower it if those scripts call a rate-limited service."`
 }
 
-// Validate rejects non-positive list limits; kong calls it before Run.
+// Validate is called by kong after parsing.
 func (a *StartCmd) Validate() error {
+	if a.SessionTimeout < 0 {
+		return fmt.Errorf("--session-timeout must be 0 (disabled) or positive, got %s", a.SessionTimeout)
+	}
 	if a.ListDeadline <= 0 {
 		return fmt.Errorf("--list-deadline must be positive, got %s", a.ListDeadline)
 	}
@@ -51,6 +55,21 @@ func (a *StartCmd) Validate() error {
 		return fmt.Errorf("--list-concurrency must be positive, got %d", a.ListConcurrency)
 	}
 	return nil
+}
+
+func (a *StartCmd) serverOptions(toolMode string) server.Options {
+	return server.Options{
+		Host:            a.Host,
+		Port:            a.Port,
+		InspectTraffic:  a.InspectTraffic,
+		ReadOnly:        a.ReadOnly,
+		Stateless:       a.Stateless,
+		JSONResponse:    a.JSONResponse,
+		SessionTimeout:  a.SessionTimeout,
+		ToolMode:        toolMode,
+		ListDeadline:    a.ListDeadline,
+		ListConcurrency: a.ListConcurrency,
+	}
 }
 
 func (a *StartCmd) Run(cli *CLI) error {
@@ -74,19 +93,7 @@ func (a *StartCmd) Run(cli *CLI) error {
 		logger.Warn("tool-mode values legacy and both are deprecated and will be removed in the next release; use multiplex", slog.String("tool_mode", cli.ToolMode))
 	}
 
-	opts := server.Options{
-		Host:            cli.Start.Host,
-		Port:            cli.Start.Port,
-		InspectTraffic:  cli.Start.InspectTraffic,
-		ReadOnly:        cli.Start.ReadOnly,
-		Stateless:       cli.Start.Stateless,
-		JSONResponse:    cli.Start.JSONResponse,
-		ToolMode:        cli.ToolMode,
-		ListDeadline:    cli.Start.ListDeadline,
-		ListConcurrency: cli.Start.ListConcurrency,
-	}
-
-	app, err := server.NewApp(cfg, opts, logger)
+	app, err := server.NewApp(cfg, a.serverOptions(cli.ToolMode), logger)
 	if err != nil {
 		return err
 	}

@@ -136,6 +136,18 @@ You can provide it in one of three ways:
 
 If none of these are set, the server still starts with no configured clusters.
 
+### Server flags
+
+Pass extra server flags through `extraArgs`. Each item is passed as one
+argument, so write a flag with a value as `--flag=value`:
+
+```yaml
+extraArgs:
+  - --read-only
+```
+
+See the [flag table](install.md#configuration) for every flag.
+
 ## Exposing the service
 
 By default the chart only creates a `ClusterIP` `Service`. Three exposure modes
@@ -151,9 +163,8 @@ are available, all disabled by default:
 
 ## Multiple replicas
 
-The server keeps per-session MCP state in-process. If you scale
-`replicaCount` above `1`, also add `--stateless` to `extraArgs` and make sure
-your `Service` or `Ingress` does not rely on sticky sessions.
+Multiple replicas work out of the box, because the server keeps no sessions.
+If you set `--stateless=false`, keep `replicaCount: 1`.
 
 ## Upgrade
 
