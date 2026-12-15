@@ -138,21 +138,15 @@ If none of these are set, the server still starts with no configured clusters.
 
 ### Server flags
 
-Pass extra server flags through `extraArgs`. `--stateless` is recommended for
-every install: it keeps no per-client MCP sessions, so clients that never end
-their sessions cannot grow server memory.
-
-Each `extraArgs` item is passed as one argument, so write a flag with a value
-as `--flag=value`:
+Pass extra server flags through `extraArgs`. Each item is passed as one
+argument, so write a flag with a value as `--flag=value`:
 
 ```yaml
 extraArgs:
-  - --stateless
+  - --read-only
 ```
 
-Without `--stateless`, idle sessions are closed after `--session-timeout`
-(default `24h`, e.g. `--session-timeout=1h`). See the
-[flag table](install.md#configuration) for every flag.
+See the [flag table](install.md#configuration) for every flag.
 
 ## Exposing the service
 
@@ -169,9 +163,8 @@ are available, all disabled by default:
 
 ## Multiple replicas
 
-With `replicaCount` above `1`, `--stateless` is required (see
-[Server flags](#server-flags)), and your `Service` or `Ingress` must not rely on
-sticky sessions.
+Multiple replicas work out of the box, because the server keeps no sessions.
+If you set `--stateless=false`, keep `replicaCount: 1`.
 
 ## Upgrade
 

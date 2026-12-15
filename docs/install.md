@@ -25,12 +25,10 @@ docker run -d \
   -p 8083:8083 \
   -v /path/to/your/ontap.yaml:/opt/mcp/ontap.yaml \
   ghcr.io/netapp/ontap-mcp:latest \
-  start --port 8083 --host 0.0.0.0 --stateless
+  start --port 8083 --host 0.0.0.0
 ```
 
 If you only want to bind to localhost, omit the `--host` option.
-
-`--stateless` keeps no per-client MCP sessions and is recommended. ONTAP MCP uses no session-only MCP features, so stateless mode loses nothing, and clients that never end their sessions cannot grow server memory. Omit it only if you need stateful sessions; idle sessions are then closed after `--session-timeout` (default 24h).
 
 See [Configuration File](#configuration-file) below for details on preparing `ontap.yaml`.
 
@@ -112,7 +110,7 @@ docker run -d \
   -p 8083:8083 \
   -v /path/to/your/ontap.yaml:/opt/mcp/ontap.yaml \
   ghcr.io/netapp/ontap-mcp:latest \
-  start --port 8083 --host 0.0.0.0 --stateless
+  start --port 8083 --host 0.0.0.0
 ```
 
 ## Logs
@@ -138,9 +136,9 @@ Some commonly used flags:
 | Flag                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 |---------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `--read-only`       | Disable all mutating operations. Only read-only tools are registered.                                                                                                                                                                                                                                                                                                                                                                               |
-| `--stateless`       | Keep no per-client MCP sessions (recommended). Also required behind proxies or gateways that do not preserve session headers, e.g. on-premises data gateways. GET and DELETE requests return `405 Method Not Allowed` in this mode.                                                                                                                                                                                                                 |
+| `--stateless`       | Keep no per-client MCP sessions (default). Set `--stateless=false` only if your MCP client needs sessions; don't use it behind proxies or gateways that drop session headers.                                                                                                                                                                                                                                                                       |
 | `--json-response`   | Respond with application/json instead of text/event-stream. Required when deploying behind proxies or gateways that do not relay SSE/chunked responses, e.g. on-premises data gateways.                                                                                                                                                                                                                                                             |
-| `--session-timeout` | In stateful mode, close MCP sessions that receive no requests for this duration (default `24h`, `0` disables, negative values are rejected). Ignored with `--stateless`.                                                                                                                                                                                                                                                                            |
+| `--session-timeout` | With `--stateless=false`, close sessions that have been idle this long (default `24h`, `0` never closes them).                                                                                                                                                                                                                                                                                                                                      |
 | `--inspect-traffic` | Log all MCP HTTP request and response bodies for debugging.                                                                                                                                                                                                                                                                                                                                                                                         |
 | `--tool-mode`       | Control which mutating tool naming convention is exposed. One of `legacy` (separate `update_*`/`delete_*` tools), `multiplex` (default - combined `modify_*` tools), or `both` (registers both conventions). Can also be set via the `TOOL_MODE` environment variable. <br/>  **Note:** `tool-mode` with value `multiplex` would reduce MCP tool count. `legacy` and `both` are deprecated and will be removed in the next release, use `multiplex` |
 
