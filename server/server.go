@@ -46,6 +46,7 @@ type Options struct {
 	ReadOnly       bool
 	Stateless      bool
 	JSONResponse   bool
+	SessionTimeout time.Duration
 	ToolMode       string
 	TestHTTPClient *http.Client // Optional HTTP client for testing
 }
@@ -251,8 +252,13 @@ func (a *App) StartServer() {
 	if a.options.ReadOnly {
 		a.logger.Info("MCP server is running in read-only mode; mutating operations are disabled")
 	}
-	if a.options.Stateless {
-		a.logger.Info("MCP server is running in stateless mode; mcp-session-id header validation is disabled")
+	switch {
+	case a.options.Stateless:
+		a.logger.Info("MCP server is running in stateless mode; no MCP sessions are kept")
+	case a.options.SessionTimeout > 0:
+		a.logger.Info("idle MCP sessions will be closed", slog.Duration("session_timeout", a.options.SessionTimeout))
+	default:
+		a.logger.Warn("session timeout is 0 (disabled); idle MCP sessions are never closed")
 	}
 	if a.options.JSONResponse {
 		a.logger.Info("MCP server is responding with application/json instead of text/event-stream")
@@ -414,8 +420,6 @@ func (a *App) createMCPServer() *mcp.Server {
 }
 
 func (a *App) runHTTPServer(server *mcp.Server) {
-	var handler http.Handler
-
 	var urlPath, transportMethod string
 	address := net.JoinHostPort(a.options.Host, strconv.Itoa(a.options.Port))
 	tlsEnabled := a.certFile != "" && a.keyFile != ""
@@ -433,15 +437,52 @@ func (a *App) runHTTPServer(server *mcp.Server) {
 		slog.String("host", a.options.Host),
 		slog.Int("port", a.options.Port))
 
-	// Health check endpoint
-	http.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("OK"))
-	})
+	//goland:noinspection HttpUrlsUsage
+	a.logger.Info("MCP server endpoint available", slog.String("url", urlPath))
+	a.logger.Info("Server ready to accept connections")
+
+	httpServer := &http.Server{
+		Addr:              address,
+		Handler:           a.newHTTPHandler(server),
+		ReadHeaderTimeout: 60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	if tlsEnabled {
+		httpServer.TLSConfig = &tls.Config{
+			MinVersion: tls.VersionTLS13,
+		}
+		if err := httpServer.ListenAndServeTLS(a.certFile, a.keyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			a.logger.Error("http server failed to start",
+				slog.Any("error", err),
+				slog.String("url", urlPath),
+				slog.String("cert_file", a.certFile),
+				slog.String("key_file", a.keyFile))
+			os.Exit(1)
+		}
+	} else {
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			a.logger.Error("http server failed to start",
+				slog.Any("error", err))
+			os.Exit(1)
+		}
+	}
+
+	a.logger.Info("mcp server shutdown gracefully")
+}
+
+// newHTTPHandler returns the routes the HTTP server serves: /health, the OAuth
+// metadata endpoint when OAuth is enabled, and the MCP endpoint.
+func (a *App) newHTTPHandler(server *mcp.Server) http.Handler {
+	var handler http.Handler
 
 	handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
-	}, &mcp.StreamableHTTPOptions{Stateless: a.options.Stateless, JSONResponse: a.options.JSONResponse})
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:      a.options.Stateless,
+		JSONResponse:   a.options.JSONResponse,
+		SessionTimeout: a.options.SessionTimeout,
+	})
 
 	if a.options.InspectTraffic {
 		prevHandler := handler
@@ -489,53 +530,31 @@ func (a *App) runHTTPServer(server *mcp.Server) {
 		// MCP endpoint (OAuth authorization required, with logging)
 		mux.Handle("/", LoggingMiddleware(a.OAuthMiddleware(handler)))
 	} else {
-		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Mcp-Protocol-Version, Mcp-Session-Id")
-
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-
-			handler.ServeHTTP(w, r)
-		})
+		mux.Handle("/", handler)
 	}
 
-	//goland:noinspection HttpUrlsUsage
-	a.logger.Info("MCP server endpoint available", slog.String("url", urlPath))
-	a.logger.Info("Server ready to accept connections")
+	// Outermost, so a cross-origin request is rejected and logged before the
+	// OAuth and logging middleware run. /health and the OAuth metadata
+	// endpoint only serve GET, which is always allowed.
+	return a.crossOriginProtection().Handler(mux)
+}
 
-	httpServer := &http.Server{
-		Addr:              address,
-		Handler:           mux,
-		ReadHeaderTimeout: 60 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
-
-	if tlsEnabled {
-		httpServer.TLSConfig = &tls.Config{
-			MinVersion: tls.VersionTLS13,
-		}
-		if err := httpServer.ListenAndServeTLS(a.certFile, a.keyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			a.logger.Error("http server failed to start",
-				slog.Any("error", err),
-				slog.String("url", urlPath),
-				slog.String("cert_file", a.certFile),
-				slog.String("key_file", a.keyFile))
-			os.Exit(1)
-		}
-	} else {
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			a.logger.Error("http server failed to start",
-				slog.Any("error", err))
-			os.Exit(1)
-		}
-	}
-
-	a.logger.Info("mcp server shutdown gracefully")
+// crossOriginProtection rejects cross-origin requests from browsers. Without
+// it, any web page the user opens could POST to this server, for example to
+// localhost, and call tools that change ONTAP. MCP clients are not browsers:
+// they send neither Sec-Fetch-Site nor Origin, so they are unaffected.
+// GET, HEAD, and OPTIONS are always allowed; none of them changes state here.
+func (a *App) crossOriginProtection() *http.CrossOriginProtection {
+	protection := http.NewCrossOriginProtection()
+	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.logger.Warn("rejected cross-origin browser request",
+			slog.String("method", r.Method),
+			slog.String("origin", r.Header.Get("Origin")),
+			slog.String("sec_fetch_site", r.Header.Get("Sec-Fetch-Site")),
+			slog.String("remote_addr", r.RemoteAddr))
+		http.Error(w, "Forbidden: cross-origin requests are not allowed", http.StatusForbidden)
+	}))
+	return protection
 }
 
 type clusterInfo struct {
