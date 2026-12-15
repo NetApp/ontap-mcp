@@ -161,7 +161,7 @@ func crossClusterProtectScripts(sourcePeerAvailable, destinationPeerAvailable, s
 		lifFields         = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.home_node.name&max_records=500&services=intercluster_core"
 		clusterPeerFields = "fields=name%2Cuuid%2Cstatus&max_records=500&remote.name="
 		svmPeerFields     = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name="
-		volumeFields      = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cnas.path&max_records=2&name="
+		volumeFields      = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode%2Cnas.path&max_records=2&name="
 	)
 	lifs := exchange{method: http.MethodGet, path: "/api/network/ip/interfaces?" + lifFields,
 		resp: `{"records":[{"name":"icl1","enabled":true,"state":"up","location":{"home_node":{"name":"node1"}}}],"num_records":1}`}
@@ -196,10 +196,10 @@ func crossClusterProtectScripts(sourcePeerAvailable, destinationPeerAvailable, s
 	destinationVolume := exchange{method: http.MethodGet, path: "/api/storage/volumes?" + volumeFields + "dtvol&svm.name=dtsvm",
 		resp: `{"records":[{"uuid":"dst-vol","name":"dtvol","type":"dp","state":"online","size":100,"svm":{"name":"dtsvm"}}],"num_records":1}`}
 	relationship := exchange{method: http.MethodGet,
-		path: "/api/snapmirror/relationships?destination.path=dtsvm%3Adtvol&fields=uuid%2Cstate%2Csource.path%2Csource.cluster.name%2Cdestination.path%2Cpolicy.name&max_records=2",
+		path: "/api/snapmirror/relationships?destination.path=dtsvm%3Adtvol&fields=uuid%2Cstate%2Chealthy%2Cunhealthy_reason%2Csource.path%2Csource.cluster.name%2Cdestination.path%2Cpolicy.name&max_records=2",
 		resp: `{"records":[],"num_records":0}`}
-	policy := exchange{method: http.MethodGet, path: "/api/snapmirror/policies?fields=name%2Ctype&max_records=2&name=Asynchronous",
-		resp: `{"records":[{"name":"Asynchronous","type":"async"}],"num_records":1}`}
+	policy := exchange{method: http.MethodGet, path: "/api/snapmirror/policies?fields=name%2Ctype%2Csync_type%2Cscope%2Csvm.name&max_records=500&name=Asynchronous",
+		resp: `{"records":[{"name":"Asynchronous","type":"async","scope":"cluster"}],"num_records":1}`}
 
 	sourceChecks := []exchange{
 		lifs,
@@ -317,7 +317,7 @@ func TestValidateReplicationContractProtectWorkflow(t *testing.T) {
 
 func protectWorkflowScript(tt replicationProtectCase, sourceSVM, destinationSVM string) []exchange {
 	const (
-		volumeFields = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cnas.path&max_records=2&name="
+		volumeFields = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode%2Cnas.path&max_records=2&name="
 		peerFields   = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name=contract-cluster&peer.svm.name="
 	)
 	sourceState, sourceType := tt.sourceState, tt.sourceType
@@ -371,8 +371,8 @@ func protectWorkflowScript(tt replicationProtectCase, sourceSVM, destinationSVM 
 			resp: sourceVolumeResponse},
 		exchange{method: http.MethodGet, path: "/api/storage/volumes?" + volumeFields + "dtvol&svm.name=" + destinationSVM,
 			resp: destinationVolumeResponse},
-		exchange{method: http.MethodGet, path: "/api/snapmirror/relationships?destination.path=" + destinationSVM + "%3Adtvol&fields=uuid%2Cstate%2Csource.path%2Csource.cluster.name%2Cdestination.path%2Cpolicy.name&max_records=2", resp: `{"records":[],"num_records":0}`},
-		exchange{method: http.MethodGet, path: "/api/snapmirror/policies?fields=name%2Ctype&max_records=2&name=Asynchronous", resp: `{"records":[{"name":"Asynchronous","type":"async"}],"num_records":1}`},
+		exchange{method: http.MethodGet, path: "/api/snapmirror/relationships?destination.path=" + destinationSVM + "%3Adtvol&fields=uuid%2Cstate%2Chealthy%2Cunhealthy_reason%2Csource.path%2Csource.cluster.name%2Cdestination.path%2Cpolicy.name&max_records=2", resp: `{"records":[],"num_records":0}`},
+		exchange{method: http.MethodGet, path: "/api/snapmirror/policies?fields=name%2Ctype%2Csync_type%2Cscope%2Csvm.name&max_records=500&name=Asynchronous", resp: `{"records":[{"name":"Asynchronous","type":"async","scope":"cluster"}],"num_records":1}`},
 	)
 	if tt.wantBlocked == "" {
 		createChecks := append([]exchange(nil), script...)

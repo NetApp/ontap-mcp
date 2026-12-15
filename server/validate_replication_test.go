@@ -34,7 +34,11 @@ func TestNewValidateReplication(t *testing.T) {
 		{name: "same cluster with paired SVMs", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "a", SourceSVM: "svm-a", DestinationSVM: "svm-b"}},
 		{name: "paired volume paths", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "svm-a:vol-a", DestinationPath: "svm-b:vol-b"}},
 		{name: "unpaired paths", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "svm-a:vol-a"}, wantErr: "must be provided together"},
-		{name: "invalid path", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "vol-a", DestinationPath: "svm-b:vol-b"}, wantErr: "format <svm>:<volume>"},
+		{name: "invalid path", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "vol-a", DestinationPath: "svm-b:vol-b"}, wantErr: "formats <svm>:<volume>"},
+		{name: "SVM DR paths", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "svm-a:", DestinationPath: "svm-b:"}},
+		{name: "consistency group paths", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "svm-a:/cg/cg1", DestinationPath: "svm-b:/cg/cg1_dst"}},
+		{name: "S3 bucket paths", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "svm-a:/bucket/b1", DestinationPath: "svm-b:/bucket/b1-dr"}},
+		{name: "mixed endpoint kinds", params: tool.ValidateReplicationParams{SourceCluster: "a", DestinationCluster: "b", SourcePath: "svm-a:vol-a", DestinationPath: "svm-b:"}, wantErr: "source.path is a volume endpoint but destination.path is a svm endpoint"},
 	}
 
 	for _, test := range tests {
@@ -45,6 +49,49 @@ func TestNewValidateReplication(t *testing.T) {
 			}
 			if test.wantErr != "" && (err == nil || !strings.Contains(err.Error(), test.wantErr)) {
 				t.Fatalf("error = %v, want error containing %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseReplicationPath(t *testing.T) {
+	tests := []struct {
+		path     string
+		wantSVM  string
+		wantKind endpointKind
+		wantName string
+		wantPath string
+		wantErr  bool
+	}{
+		{path: "vs1:vol1", wantSVM: "vs1", wantKind: endpointVolume, wantName: "vol1", wantPath: "vs1:vol1"},
+		{path: " vs1 : vol1 ", wantSVM: "vs1", wantKind: endpointVolume, wantName: "vol1", wantPath: "vs1:vol1"},
+		{path: "vs1:", wantSVM: "vs1", wantKind: endpointSVM, wantPath: "vs1:"},
+		{path: "vs1:/cg/cg1", wantSVM: "vs1", wantKind: endpointConsistencyGroup, wantName: "cg1", wantPath: "vs1:/cg/cg1"},
+		{path: "vs1:/bucket/bucket-1", wantSVM: "vs1", wantKind: endpointBucket, wantName: "bucket-1", wantPath: "vs1:/bucket/bucket-1"},
+		{path: "vol1", wantErr: true},
+		{path: ":vol1", wantErr: true},
+		{path: "vs1:vol:1", wantErr: true},
+		{path: "vs1:/cg/", wantErr: true},
+		{path: "vs1:/cg/a/b", wantErr: true},
+		{path: "vs1:/bucket/", wantErr: true},
+		{path: "vs1:/other/x", wantErr: true},
+		{path: "vs1:dir/vol", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.path, func(t *testing.T) {
+			got, err := parseReplicationPath(test.path, "source.path")
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("parseReplicationPath(%q) = %+v, want error", test.path, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseReplicationPath(%q) error = %v", test.path, err)
+			}
+			if got.svm != test.wantSVM || got.kind != test.wantKind || got.name != test.wantName || got.path() != test.wantPath {
+				t.Fatalf("parseReplicationPath(%q) = %+v (path %q), want svm=%q kind=%q name=%q path=%q",
+					test.path, got, got.path(), test.wantSVM, test.wantKind, test.wantName, test.wantPath)
 			}
 		})
 	}

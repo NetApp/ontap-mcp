@@ -606,8 +606,8 @@ type LunMap struct {
 type SnapMirrorCreate struct {
 	DestinationCluster string `json:"destination_cluster_name" jsonschema:"registered destination cluster name"`
 	SourceCluster      string `json:"source_cluster_name,omitzero" jsonschema:"registered source cluster name; omit when source and destination are on the same cluster"`
-	SourcePath         string `json:"source.path" jsonschema:"SnapMirror source endpoint path (format: <svm>:<volume>, e.g. vs1:vol1)"`
-	DestinationPath    string `json:"destination.path" jsonschema:"SnapMirror destination endpoint path (format: <svm>:<volume>, e.g. vs2:vol2)"`
+	SourcePath         string `json:"source.path" jsonschema:"SnapMirror source endpoint path: <svm>:<volume> (e.g. vs1:vol1), <svm>: for SVM DR, <svm>:/cg/<name> or <svm>:/bucket/<name>"`
+	DestinationPath    string `json:"destination.path" jsonschema:"SnapMirror destination endpoint path of the same kind as source.path (e.g. vs2:vol2, vs2:, vs2:/cg/cg1 or vs2:/bucket/b1)"`
 	PolicyName         string `json:"policy_name" jsonschema:"SnapMirror policy name"`
 }
 type SnapMirror struct {
@@ -786,7 +786,7 @@ type ValidateReplicationParams struct {
 	DestinationCluster string `json:"destination_cluster_name" jsonschema:"destination cluster name, from list_registered_clusters"`
 	SourceSVM          string `json:"source_svm,omitzero" jsonschema:"optional source SVM name; destination_svm is required when this is provided"`
 	DestinationSVM     string `json:"destination_svm,omitzero" jsonschema:"optional destination SVM name; source_svm is required when this is provided"`
-	SourcePath         string `json:"source.path,omitzero" jsonschema:"optional source endpoint path (svm:volume); destination.path must also be provided"`
-	DestinationPath    string `json:"destination.path,omitzero" jsonschema:"optional destination endpoint path (svm:volume); source.path must also be provided"`
+	SourcePath         string `json:"source.path,omitzero" jsonschema:"optional source endpoint path: <svm>:<volume>, <svm>: for SVM DR, <svm>:/cg/<name> or <svm>:/bucket/<name>; destination.path must also be provided"`
+	DestinationPath    string `json:"destination.path,omitzero" jsonschema:"optional destination endpoint path of the same kind as source.path; source.path must also be provided"`
 	PolicyName         string `json:"policy_name,omitzero" jsonschema:"optional destination SnapMirror policy to validate"`
 }

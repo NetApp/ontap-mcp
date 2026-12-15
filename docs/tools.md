@@ -95,11 +95,17 @@ The response includes an overall `message`, `can_replicate`, a `checks` array, a
 
 The preflight verifies:
 
-- The named source and destination SVMs exist. Endpoint paths use `<svm>:<volume>` and are provided as `source.path` and `destination.path`.
-- When paths are supplied, both volumes exist and are online. The source volume must have type `rw` or `dp`; the destination must have type `dp` and must be at least as large as the source.
-- When `policy_name` is supplied, the policy exists on the destination. Cross-cluster asynchronous XDP replication requires an asynchronous policy.
-- The destination does not have a conflicting SnapMirror relationship. A matching existing relationship can be reused by `create_snapmirror`.
-- For different clusters, both clusters have enabled/up intercluster LIFs, reciprocal cluster peering is available, and ONTAP versions are compatible for asynchronous XDP replication. Set `source_cluster_name` in `create_snapmirror` to the registered source cluster identifier.
+- The named source and destination SVMs exist. Endpoint paths are provided as `source.path` and `destination.path`, and both must be the same kind:
+  - `<svm>:<volume>` for a volume
+  - `<svm>:` for SVM DR
+  - `<svm>:/cg/<name>` for a consistency group
+  - `<svm>:/bucket/<name>` for an S3 bucket
+- For SVM DR, consistency group and S3 bucket endpoints, the volume checks below are skipped and an `endpoint_type` check says so; ONTAP validates those endpoints when the relationship is created.
+- When volume paths are supplied, both volumes exist and are online. The source volume must have type `rw` or `dp`; the destination must have type `dp` and must be at least as large as the source, unless its autosize mode is `grow` or `grow_shrink`, which lets it grow during transfers.
+- When `policy_name` is supplied, the policy exists on the destination, owned by the destination SVM or at cluster scope (a policy owned by another SVM is not used), and has type `async`, `sync` (Sync, StrictSync and SnapMirror active sync policies) or `continuous`.
+- The destination does not have a conflicting SnapMirror relationship. A matching existing relationship can be reused by `create_snapmirror`, which reports its state and, when it is `uninitialized`, `broken_off` or `paused`, the initialize, resync or resume operation that makes it replicate.
+- For different clusters, both clusters have enabled/up intercluster LIFs, reciprocal cluster peering is available, and ONTAP versions are compatible for asynchronous XDP replication. The bundled matrix covers asynchronous XDP only: with a `sync` policy the `version_compatibility` check says the versions were not checked, and ONTAP validates them when the relationship is created. Set `source_cluster_name` in `create_snapmirror` to the registered source cluster identifier.
+- When `create_snapmirror` is called without `source_cluster_name` and the source SVM is not on the destination cluster but is peered with the destination SVM, the source is on a cluster that is not registered. Only destination-side checks run, and a `source_cluster` check says which source checks were skipped.
 - For different SVMs on the same cluster, reciprocal SVM peering with the `snapmirror` application is required.
 - For different clusters, reciprocal SVM peering with the `snapmirror` application is also required. This applies to `validate_replication` when the SVM endpoints are supplied and to `create_snapmirror`.
 
