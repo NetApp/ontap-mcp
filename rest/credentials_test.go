@@ -306,6 +306,41 @@ echo "password: shouldntsee"
 	}
 }
 
+func TestExecuteCredentialsScript_BackgroundChild(t *testing.T) {
+	if !hasBash(t) {
+		return
+	}
+
+	tmpDir := t.TempDir()
+	scriptPath := filepath.Join(tmpDir, "test_script.sh")
+
+	scriptContent := `#!/bin/bash
+echo "password: secret"
+sleep 5 &
+`
+	//nolint:gosec // G306: Script needs to be executable
+	if err := os.WriteFile(scriptPath, []byte(scriptContent), 0700); err != nil {
+		t.Fatalf("Failed to create test script: %v", err)
+	}
+
+	poller := &config.Poller{
+		Addr:              "10.1.1.1",
+		CredentialsScript: config.CredentialsScript{Path: scriptPath},
+	}
+
+	start := time.Now()
+	response, err := executeCredentialsScript(context.Background(), poller)
+	if err != nil {
+		t.Fatalf("executeCredentialsScript() error = %v, want nil", err)
+	}
+	if response.Password != "secret" {
+		t.Errorf("Password = %q, want %q", response.Password, "secret")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("executeCredentialsScript() took %v, want under 3s", elapsed)
+	}
+}
+
 func TestExecuteCredentialsScript_ScriptNotFound(t *testing.T) {
 	poller := &config.Poller{
 		Addr:     "10.1.1.1",

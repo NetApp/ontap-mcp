@@ -61,7 +61,7 @@ func executeCredentialsScript(ctx context.Context, poller *config.Poller) (*scri
 
 	//nolint:gosec // G204: Script path and args are from trusted config file
 	cmd := exec.CommandContext(execCtx, poller.CredentialsScript.Path, args...)
-	// A child the script started can keep stdout open after the script is killed.
+	// A child the script started can keep stdout open after the script ends.
 	cmd.WaitDelay = time.Second
 
 	// Stderr is discarded: scripts may print secrets there.
@@ -70,6 +70,10 @@ func executeCredentialsScript(ctx context.Context, poller *config.Poller) (*scri
 
 	start := time.Now()
 	err := cmd.Run()
+	// The script exited 0; only its child still held stdout.
+	if errors.Is(err, exec.ErrWaitDelay) && execCtx.Err() == nil {
+		err = nil
+	}
 	if err != nil {
 		if execCtx.Err() != nil {
 			return nil, fmt.Errorf("%w: script timed out after %s", ErrCredentials, time.Since(start).Round(100*time.Millisecond))
