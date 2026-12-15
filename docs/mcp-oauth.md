@@ -71,3 +71,82 @@ The OAuth Discovery endpoint is available at:
 `/.well-known/oauth-protected-resource`
 
 This endpoint provides Protected Resource Metadata for OAuth compliance.
+
+### Delegated end-user authentication
+
+By default, `McpAuth` decides who may reach the MCP server, and every ONTAP REST call then runs as the poller's configured identity (inline credentials, `credentials_file` or `credentials_script`).
+
+With **delegated authentication**, ONTAP REST calls run as the signed-in user instead. For each request, ONTAP MCP exchanges the user's validated MCP token at your identity provider (IdP) for a token whose audience is ONTAP, and calls ONTAP with that token. ONTAP validates the token itself and applies its own OAuth 2.0 and RBAC configuration, so each user gets only the permissions ONTAP grants them, and ONTAP's audit log shows the real user.
+
+```
+MCP client --Bearer A (aud = MCP)--> ONTAP MCP --Bearer B (aud = ONTAP)--> ONTAP
+                                        |   ^
+                          exchange A    v   |  token B
+                                   IdP token endpoint
+```
+
+The user's MCP token (A) is never sent to ONTAP. Token passthrough is not supported, because the [MCP specification forbids it](https://modelcontextprotocol.io/specification/2025-06-18/basic/security_best_practices#token-passthrough).
+
+Two exchange styles are supported:
+
+- `rfc8693`: [OAuth 2.0 Token Exchange (RFC 8693)](https://www.rfc-editor.org/rfc/rfc8693), for example Keycloak 26.2+ with standard token exchange enabled on the ONTAP MCP client.
+
+#### Configuration
+
+Delegated authentication is set per poller, so one ONTAP MCP server can serve delegated clusters and poller-credential clusters side by side.
+
+```yaml
+McpAuth:
+  issuer: https://idp.example.com/realms/storage
+  audience: https://ontap-mcp.example.com
+  token_exchange:
+    style: rfc8693                        # rfc8693 (default)
+    client_id: ontap-mcp                  # ONTAP MCP's own client at the IdP
+    client_secret_file: /run/secrets/ontap-mcp-client-secret
+
+Pollers:
+  cluster1:
+    addr: 10.0.0.1
+    auth_mode: delegated
+    delegated_audience: https://cluster1.example.com   # the audience ONTAP's OAuth 2.0 client expects
+  cluster2:                                            # unchanged: uses the poller's credentials
+    addr: 10.0.0.2
+    username: admin
+    credentials_file: secrets/ontap.yaml
+```
+
+Options in `McpAuth.token_exchange`:
+
+| Option               | Type             | Description                                                                                                                       | Default |
+|----------------------|------------------|-----------------------------------------------------------------------------------------------------------------------------------|---------|
+| `style`              | optional, string | `rfc8693`                                                                                                         | `rfc8693` |
+| `token_endpoint`     | optional, string | The IdP's token endpoint. When omitted, it is taken from the issuer's `/.well-known/openid-configuration`.                         | discovered |
+| `client_id`          | required, string | ONTAP MCP's client id at the IdP.                                                                                                 |         |
+| `client_secret_file` | string           | Path to a file holding ONTAP MCP's client secret. Set this or `client_secret`, not both.                                          |         |
+| `client_secret`      | string           | ONTAP MCP's client secret, inline. Prefer `client_secret_file`.                                                                   |         |
+| `client_auth_method` | optional, string | How ONTAP MCP authenticates to the token endpoint: `client_secret_basic` or `client_secret_post`.                                 | `client_secret_basic` for `rfc8693`, `client_secret_post` for `entra_obo` |
+| `timeout`            | optional, string | Timeout for each token request.                                                                                                   | `10s`   |
+
+Options on a poller:
+
+| Option               | Type             | Description                                                                                                                                  | Default  |
+|----------------------|------------------|----------------------------------------------------------------------------------------------------------------------------------------------|----------|
+| `auth_mode`          | optional, string | `poller` uses the poller's own credentials. `delegated` calls ONTAP as the signed-in user.                                                    | `poller` |
+| `delegated_audience` | string           | Required with `auth_mode: delegated`. The audience requested for the ONTAP token; it must match the audience configured in ONTAP's OAuth 2.0 client. With `entra_obo`, the requested scope defaults to `<delegated_audience>/.default`. |          |
+| `delegated_scope`    | optional, string | Scope requested for the ONTAP token.                                                                                                         |          |
+
+`auth_mode` can also be set in `Defaults`. A delegated poller never uses `username`, `password`, `credentials_file` or `credentials_script`, even when it inherits them from `Defaults`.
+
+ONTAP MCP checks the configuration at startup and refuses to start if a delegated poller has no `delegated_audience`, if `McpAuth` or `McpAuth.token_exchange` is missing, or if the token exchange settings are incomplete.
+
+#### Behavior
+
+- **Fails closed.** If a request has no authenticated user, the user's token has expired, or the IdP does not issue a token, the tool call fails and no request is sent to ONTAP. ONTAP MCP never falls back to the poller's credentials. The IdP's error details are logged on the server and not returned to the client.
+- **No sharing between users.** Exchanged tokens are cached by a hash of the user's own MCP token, the audience and the scope. A cached token is only ever reused for the same user token, and it expires 30 seconds before the earlier of its own expiry and the user's token expiry. When delegated pollers are configured, each MCP session is also bound to the user who created it.
+- **Audit.** Each new exchange is logged at info level with the user's `sub` and the audience. Tokens and secrets are never logged.
+
+#### Prepare the IdP and ONTAP
+
+1. In your IdP, register a client for ONTAP MCP (`client_id`) that is allowed to exchange tokens, and allow it to request tokens for the ONTAP audience. Example in Keycloak, enable **Standard token exchange** on the ONTAP MCP client.
+2. Configure ONTAP to trust the IdP and accept tokens with your `delegated_audience`, using `security oauth2 client create` (ONTAP 9.14 or later). Map users or groups to ONTAP roles as described in the ONTAP documentation for OAuth 2.0.
+3. Add `token_exchange` to `McpAuth` and set `auth_mode: delegated` and `delegated_audience` on the pollers that should call ONTAP as the signed-in user.

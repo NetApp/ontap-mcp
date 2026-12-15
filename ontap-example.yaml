@@ -2,6 +2,10 @@
 McpAuth:
   issuer: https://dev-auth-mcptest.us.auth0.com
   audience: http://localhost:8080
+  # token_exchange:
+  #   style: rfc8693          # rfc8693
+  #   client_id: ontap-mcp
+  #   client_secret_file: /run/secrets/ontap-mcp-client-secret
 
 # Tls:
 #   cert_file: localhost.pem
@@ -20,3 +24,7 @@ Pollers:
     username: admin
     use_insecure_tls: true
     password: password
+  # delegated-cluster:
+  #   addr: 10.0.0.1
+  #   auth_mode: delegated
+  #   delegated_audience: https://delegated-cluster.example.com

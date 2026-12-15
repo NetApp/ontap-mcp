@@ -687,3 +687,37 @@ Pollers:
 	assert.Equal(t, cfg.Skipped["nofile"], SkipReasonNoAddr)
 	assert.Equal(t, len(cfg.PollersOrdered), 0)
 }
+
+func TestReadConfig_DelegatedAuth(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ontap.yaml")
+	contents := `
+McpAuth:
+  issuer: https://idp.example/realms/x
+  audience: https://ontap-mcp.example
+  token_exchange:
+    style: rfc8693
+    client_id: ontap-mcp
+    client_secret_file: /run/secrets/mcp
+    timeout: 5s
+Defaults:
+  auth_mode: delegated
+  username: admin
+Pollers:
+  c1:
+    addr: 10.0.0.1
+    delegated_audience: api://ontap-c1
+    delegated_scope: ontap.read
+  c2:
+    addr: 10.0.0.2
+    auth_mode: poller
+`
+	assert.Nil(t, os.WriteFile(path, []byte(contents), 0o600))
+	cfg, err := ReadConfig(path)
+	assert.Nil(t, err)
+
+	c1 := cfg.Pollers["c1"]
+	assert.True(t, c1.IsDelegated())
+	assert.Equal(t, c1.DelegatedAudience, "api://ontap-c1")
+	assert.Equal(t, c1.DelegatedScope, "ontap.read")
+	assert.False(t, cfg.Pollers["c2"].IsDelegated())
+}
