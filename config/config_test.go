@@ -518,6 +518,25 @@ Pollers:
 	assert.False(t, ok)
 }
 
+// As in Harvest, Defaults.disabled applies to no poller.
+func TestReadConfig_DisabledNotInherited(t *testing.T) {
+	yamlContent := `
+Defaults:
+  disabled: true
+Pollers:
+  explicit-false:
+    addr: 10.0.0.1
+    disabled: false
+  unset:
+    addr: 10.0.0.2
+`
+	cfg, err := ReadConfig(writeConfig(t, yamlContent))
+	assert.Nil(t, err)
+
+	assert.Equal(t, cfg.PollersOrdered, []string{"explicit-false", "unset"})
+	assert.Equal(t, len(cfg.Skipped), 0)
+}
+
 func TestReadConfig_NoCollectorsKeepsAllPollers(t *testing.T) {
 	yamlContent := `
 Defaults:

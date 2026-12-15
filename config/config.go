@@ -128,7 +128,10 @@ func (p *Poller) applyDefaults(defaults *Poller) error {
 		return nil
 	}
 
-	return mergo.Merge(p, *defaults, mergo.WithoutDereference)
+	isDisabled := p.IsDisabled
+	err := mergo.Merge(p, *defaults, mergo.WithoutDereference)
+	p.IsDisabled = isDisabled
+	return err
 }
 
 // InsecureTLS reports the effective use_insecure_tls value, treating an unset

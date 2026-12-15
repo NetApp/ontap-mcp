@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -153,7 +154,11 @@ func ontapValidator(response *http.Response) error {
 }
 
 func (c *Client) newClient() *http.Client {
+	// Bound connect and handshake: client_timeout also covers long paginated reads.
 	transport := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: c.poller.InsecureTLS(), //nolint:gosec
 		},
@@ -206,7 +211,8 @@ func (c *Client) GetClusterInfo(ctx context.Context) (ontap.Remote, error) {
 	builder := c.baseRequestBuilder("/api/cluster?fields=*", nil, nil).
 		ToJSON(&cluster)
 
-	err := c.buildAndExecuteRequest(ctx, builder)
+	// Tag after storing the remote, so the tag doesn't fetch it again.
+	err := c.execute(ctx, builder)
 	if err != nil {
 		return ontap.Remote{}, err
 	}
@@ -229,6 +235,7 @@ func (c *Client) GetClusterInfo(ctx context.Context) (ontap.Remote, error) {
 	}
 
 	c.remote.Store(&r)
+	c.sendDueTag(ctx)
 
 	return r, nil
 }
@@ -283,6 +290,19 @@ func (c *Client) baseRequestBuilder(endpoint string, statusCode *int, responseHe
 // 2. Building a request with authentication
 // 3. Executing the request
 func (c *Client) buildAndExecuteRequest(ctx context.Context, builder *requests.Builder) error {
+	err := c.execute(ctx, builder)
+
+	// Tag only if ONTAP answered and the login worked; ASUP counts error responses too.
+	var ce ontap.ClusterError
+	if err == nil || (errors.As(err, &ce) && ce.StatusCode != http.StatusUnauthorized) {
+		c.sendDueTag(ctx)
+	}
+
+	return err
+}
+
+// execute authenticates and sends the request, without sending the version tag.
+func (c *Client) execute(ctx context.Context, builder *requests.Builder) error {
 	creds, err := c.getAuth(ctx)
 	if err != nil {
 		return err
@@ -296,17 +316,9 @@ func (c *Client) buildAndExecuteRequest(ctx context.Context, builder *requests.B
 
 	err = builder.Fetch(ctx)
 
-	var ce ontap.ClusterError
-	isClusterErr := errors.As(err, &ce)
-	unauthorized := isClusterErr && ce.StatusCode == http.StatusUnauthorized
-
-	// Tag only if ONTAP answered and the login worked; ASUP counts error responses too.
-	if err == nil || (isClusterErr && !unauthorized) {
-		c.sendDueTag(ctx)
-	}
-
 	// Rerun the credentials script next time. No retry: repeated failed logins can lock the account.
-	if unauthorized {
+	var ce ontap.ClusterError
+	if errors.As(err, &ce) && ce.StatusCode == http.StatusUnauthorized {
 		c.credCache.clear()
 	}
 

@@ -75,6 +75,9 @@ func TestNewClientTransport(t *testing.T) {
 	assert.True(t, tr.Proxy == nil)
 	assert.False(t, tr.ForceAttemptHTTP2)
 	assert.True(t, tr.TLSClientConfig.InsecureSkipVerify)
+	assert.True(t, tr.DialContext != nil)
+	assert.Equal(t, tr.TLSHandshakeTimeout, 10*time.Second)
+	assert.Equal(t, tr.IdleConnTimeout, 90*time.Second)
 
 	assert.Equal(t, New(&config.Poller{Addr: "c1"}).getHTTPClient().Timeout, config.DefaultClientTimeout)
 	assert.True(t, c.getHTTPClient() == hc)
@@ -103,23 +106,39 @@ func TestGetClusterInfoSendsRequestedTag(t *testing.T) {
 	c := New(p)
 	ctx := context.Background()
 
-	// No version stored yet: the tag fetches it once more.
+	// No version stored yet: the tag uses the one this call just fetched.
 	c.RequestTag()
 	_, err := c.GetClusterInfo(ctx)
+	assert.Nil(t, err)
+	assert.Equal(t, infoCalls.Load(), int32(1))
+	assert.Equal(t, tags.Load(), int32(1))
+
+	_, err = c.GetClusterInfo(ctx)
 	assert.Nil(t, err)
 	assert.Equal(t, infoCalls.Load(), int32(2))
 	assert.Equal(t, tags.Load(), int32(1))
 
-	_, err = c.GetClusterInfo(ctx)
-	assert.Nil(t, err)
-	assert.Equal(t, infoCalls.Load(), int32(3))
-	assert.Equal(t, tags.Load(), int32(1))
-
 	c.RequestTag()
 	_, err = c.GetClusterInfo(ctx)
 	assert.Nil(t, err)
-	assert.Equal(t, infoCalls.Load(), int32(4))
+	assert.Equal(t, infoCalls.Load(), int32(3))
 	assert.Equal(t, tags.Load(), int32(2))
+}
+
+func TestGetClusterInfoErrorIsNotRepeated(t *testing.T) {
+	var requests atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+	c := New(&config.Poller{Name: "c1", Addr: ts.Listener.Addr().String(), Username: "u", Password: "p", UseInsecureTLS: new(true)})
+
+	c.RequestTag()
+	_, err := c.GetClusterInfo(context.Background())
+	assert.NotNil(t, err)
+	assert.Equal(t, requests.Load(), int32(1))
+	assert.True(t, c.tagDue.Load())
 }
 
 func TestRequestTagAfterSuccess(t *testing.T) {
@@ -188,7 +207,7 @@ func TestGetClusterInfoSkipsTag(t *testing.T) {
 		client   func(*config.Poller) *Client
 		wantInfo int32
 	}{
-		{"ontap before 9.11.1", `{"generation":9,"major":10,"minor":1}`, New, 2},
+		{"ontap before 9.11.1", `{"generation":9,"major":10,"minor":1}`, New, 1},
 		{"test client", `{"generation":9,"major":16,"minor":1}`, func(p *config.Poller) *Client {
 			hc := New(p).getHTTPClient()
 			return NewWithClient(p, hc)

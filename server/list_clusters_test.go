@@ -273,6 +273,8 @@ func TestProbeFailedCaching(t *testing.T) {
 		{"deadline after a fair chance", live, expired, longAgo, context.DeadlineExceeded, "timeout", true},
 		{"deadline after a late start", live, expired, time.Now(), context.DeadlineExceeded, notCheckedReason, false},
 		{"caller cancelled", cancelled, cancelled, longAgo, context.Canceled, notCheckedReason, false},
+		{"real error just as a late start hits the deadline", live, expired, time.Now(), ontap.ClusterError{StatusCode: http.StatusUnauthorized}, "HTTP 401", true},
+		{"script stopped by the deadline after a fair chance", live, expired, longAgo, fmt.Errorf("%w: script stopped: %w", rest.ErrCredentials, context.DeadlineExceeded), "timeout", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

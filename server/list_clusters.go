@@ -89,7 +89,8 @@ func (a *App) probeCluster(ctx, listCtx context.Context, name string) clusterInf
 // probeFailed returns the reason to show for a failed probe, caching it when it describes the cluster.
 func (a *App) probeFailed(ctx, listCtx context.Context, name string, start time.Time, err error) string {
 	// Cut off by the caller, or by the deadline after a late start: says nothing about the cluster.
-	if listCtx.Err() != nil && (ctx.Err() != nil || time.Since(start) < a.listDeadline/2) {
+	cutOff := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	if cutOff && listCtx.Err() != nil && (ctx.Err() != nil || time.Since(start) < a.listDeadline/2) {
 		return notCheckedReason
 	}
 	reason := shortReason(err)
@@ -111,12 +112,13 @@ func shortReason(err error) string {
 		opErr      *net.OpError
 	)
 	switch {
+	// Before ErrCredentials: a script stopped by the list deadline did not hit its own timeout.
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
 	case errors.Is(err, rest.ErrCredentials):
 		return err.Error()
 	case errors.As(err, &clusterErr):
 		return fmt.Sprintf("HTTP %d", clusterErr.StatusCode)
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
-		return "timeout"
 	case errors.As(err, &certErr):
 		return "TLS: certificate not trusted"
 	case errors.As(err, &opErr):

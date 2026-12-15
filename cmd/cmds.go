@@ -144,5 +144,8 @@ func setupLogger() *slog.Logger {
 		},
 	})
 
-	return slog.New(handler)
+	l := slog.New(handler)
+	// Make LOG_LEVEL apply to slog's top-level functions too.
+	slog.SetDefault(l)
+	return l
 }

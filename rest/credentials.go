@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"sync"
@@ -30,8 +31,8 @@ type scriptResponse struct {
 	AuthToken string `yaml:"authToken,omitempty"`
 }
 
-// ErrCredentials wraps every credentials_script and credentials_file error. Their text is
-// fixed and never includes script output or file contents, since those can hold secrets.
+// ErrCredentials wraps every credentials error. Its text reaches MCP clients, so it never
+// includes script output, file contents or paths; details are logged.
 var ErrCredentials = errors.New("credentials")
 
 // executeCredentialsScript executes the credentials script and returns the parsed response
@@ -48,6 +49,9 @@ func executeCredentialsScript(ctx context.Context, poller *config.Poller) (*scri
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid credentials_script timeout %q", ErrCredentials, poller.CredentialsScript.Timeout)
 		}
+		if timeout <= 0 {
+			return nil, fmt.Errorf("%w: credentials_script timeout must be positive, got %q", ErrCredentials, poller.CredentialsScript.Timeout)
+		}
 	}
 
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -62,23 +66,33 @@ func executeCredentialsScript(ctx context.Context, poller *config.Poller) (*scri
 	//nolint:gosec // G204: Script path and args are from trusted config file
 	cmd := exec.CommandContext(execCtx, poller.CredentialsScript.Path, args...)
 	// A child the script started can keep stdout open after the script ends.
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = 200 * time.Millisecond
 
 	// Stderr is discarded: scripts may print secrets there.
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 
-	start := time.Now()
 	err := cmd.Run()
 	// The script exited 0; only its child still held stdout.
-	if errors.Is(err, exec.ErrWaitDelay) && execCtx.Err() == nil {
+	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
 	}
 	if err != nil {
-		if execCtx.Err() != nil {
-			return nil, fmt.Errorf("%w: script timed out after %s", ErrCredentials, time.Since(start).Round(100*time.Millisecond))
+		switch {
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("%w: script stopped: %w", ErrCredentials, ctx.Err())
+		case execCtx.Err() != nil:
+			return nil, fmt.Errorf("%w: script timed out after %s", ErrCredentials, timeout)
 		}
-		return nil, fmt.Errorf("%w: script failed: %w", ErrCredentials, err)
+		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+			// Only "exit status N" or "signal: ...".
+			return nil, fmt.Errorf("%w: script failed: %w", ErrCredentials, err)
+		}
+		slog.Warn("credentials_script could not start",
+			slog.String("poller", poller.Name),
+			slog.String("path", poller.CredentialsScript.Path),
+			slog.Any("error", err))
+		return nil, fmt.Errorf("%w: script could not start", ErrCredentials)
 	}
 
 	// The YAML error would quote stdout, which holds the password, so it is dropped.
@@ -94,17 +108,15 @@ func executeCredentialsScript(ctx context.Context, poller *config.Poller) (*scri
 	return &response, nil
 }
 
-// parseSchedule converts schedule string to duration
-// Special value "always" returns 0 duration
-// Default is 24h if not specified or invalid
+// parseSchedule converts a schedule to a duration. "always" returns 0;
+// empty or invalid returns 24h.
 func parseSchedule(schedule string) time.Duration {
-	if schedule == "always" || schedule == "" {
+	if schedule == "always" {
 		return 0
 	}
 
 	duration, err := time.ParseDuration(schedule)
 	if err != nil {
-		// Default to 24h if invalid
 		return 24 * time.Hour
 	}
 
@@ -168,13 +180,15 @@ func loadCredentialsFile(filePath string, pollerName string) (string, string, er
 
 	contents, err := os.ReadFile(filePath)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: file unreadable: %w", ErrCredentials, err)
+		slog.Warn("credentials_file unreadable", slog.String("poller", pollerName), slog.String("path", filePath), slog.Any("error", err))
+		return "", "", fmt.Errorf("%w: file unreadable", ErrCredentials)
 	}
 
 	// The YAML error would quote the file contents, which hold passwords, so it is dropped.
 	var cfg config.ONTAP
 	if err := yaml.Unmarshal(contents, &cfg); err != nil {
-		return "", "", fmt.Errorf("%w: file invalid: %s", ErrCredentials, filePath)
+		slog.Warn("credentials_file invalid", slog.String("poller", pollerName), slog.String("path", filePath))
+		return "", "", fmt.Errorf("%w: file invalid", ErrCredentials)
 	}
 
 	poller, ok := cfg.Pollers[pollerName]

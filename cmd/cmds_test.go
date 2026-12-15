@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +76,8 @@ func TestStartCmdListOptions(t *testing.T) {
 		{name: "flags override defaults", args: []string{"start", "--list-deadline", "45s", "--list-concurrency", "1"}, wantDeadline: 45 * time.Second, wantConcurrency: 1},
 		{name: "zero deadline is rejected", args: []string{"start", "--list-deadline", "0"}, wantErr: "--list-deadline"},
 		{name: "zero concurrency is rejected", args: []string{"start", "--list-concurrency", "0"}, wantErr: "--list-concurrency"},
+		{name: "negative deadline is rejected", args: []string{"start", "--list-deadline=-1s"}, wantErr: "--list-deadline"},
+		{name: "negative concurrency is rejected", args: []string{"start", "--list-concurrency=-1"}, wantErr: "--list-concurrency"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -90,34 +91,6 @@ func TestStartCmdListOptions(t *testing.T) {
 			opts := cli.Start.serverOptions(cli.ToolMode)
 			assert.Equal(t, opts.ListDeadline, tt.wantDeadline)
 			assert.Equal(t, opts.ListConcurrency, tt.wantConcurrency)
-		})
-	}
-}
-
-func TestStartCmdValidate(t *testing.T) {
-	tests := []struct {
-		name        string
-		deadline    time.Duration
-		concurrency int
-		wantErr     string
-	}{
-		{"defaults", 20 * time.Second, 50, ""},
-		{"zero deadline", 0, 50, "--list-deadline"},
-		{"negative deadline", -time.Second, 50, "--list-deadline"},
-		{"zero concurrency", 10 * time.Second, 0, "--list-concurrency"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := (&StartCmd{ListDeadline: tt.deadline, ListConcurrency: tt.concurrency}).Validate()
-			if tt.wantErr == "" {
-				if err != nil {
-					t.Errorf("Validate() = %v, want nil", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("Validate() = %v, want an error mentioning %s", err, tt.wantErr)
-			}
 		})
 	}
 }
