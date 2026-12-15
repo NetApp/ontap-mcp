@@ -123,6 +123,16 @@ func (p *Poller) applyDefaults(defaults *Poller) error {
 	return mergo.Merge(p, *defaults, mergo.WithoutDereference)
 }
 
+const (
+	AuthModePoller = "poller"
+	// AuthModeDelegated Calls ONTAP with a token obtained
+	AuthModeDelegated = "delegated"
+)
+
+func (p *Poller) IsDelegated() bool {
+	return p.AuthMode == AuthModeDelegated
+}
+
 // InsecureTLS reports the effective use_insecure_tls value, treating an unset
 // (nil) field as false.
 func (p *Poller) InsecureTLS() bool {
@@ -139,10 +149,32 @@ type ONTAP struct {
 }
 
 type OAuth struct {
-	Issuer   string      `yaml:"issuer"`
-	Audience string      `yaml:"audience"`
-	Alg      StringSlice `yaml:"alg,omitempty"`
-	Scope    string      `yaml:"scope,omitempty"`
+	Issuer        string         `yaml:"issuer"`
+	Audience      string         `yaml:"audience"`
+	Alg           StringSlice    `yaml:"alg,omitempty"`
+	Scope         string         `yaml:"scope,omitempty"`
+	TokenExchange *TokenExchange `yaml:"token_exchange,omitempty"`
+}
+
+const (
+	// OAuth 2.0 Token Exchange (RFC 8693).
+	TokenExchangeRFC8693 = "rfc8693"
+)
+
+// Client authentication methods ontap-mcp uses at the IdP token endpoint.
+const (
+	ClientSecretBasic = "client_secret_basic"
+	ClientSecretPost  = "client_secret_post"
+)
+
+type TokenExchange struct {
+	Style            string `yaml:"style,omitempty"`
+	TokenEndpoint    string `yaml:"token_endpoint,omitempty"`
+	ClientID         string `yaml:"client_id,omitempty"`
+	ClientSecret     string `yaml:"client_secret,omitempty"`
+	ClientSecretFile string `yaml:"client_secret_file,omitempty"`
+	ClientAuthMethod string `yaml:"client_auth_method,omitempty"`
+	Timeout          string `yaml:"timeout,omitempty"`
 }
 
 // StringSlice accepts either a single YAML scalar (alg: RS256) or a YAML
@@ -220,8 +252,8 @@ type TLS struct {
 }
 
 type Poller struct {
-	Addr string `yaml:"addr,omitempty"`
-
+	Addr              string            `yaml:"addr,omitempty"`
+	AuthMode          string            `yaml:"auth_mode,omitempty"`
 	AuthStyle         string            `yaml:"auth_style,omitempty"`
 	CaCertPath        string            `yaml:"ca_cert,omitempty"`
 	CertificateScript CertificateScript `yaml:"certificate_script,omitempty"`
@@ -230,6 +262,8 @@ type Poller struct {
 	CredentialsFile   string            `yaml:"credentials_file,omitempty"`
 	CredentialsScript CredentialsScript `yaml:"credentials_script,omitempty"`
 	Datacenter        string            `yaml:"datacenter,omitempty"`
+	DelegatedAudience string            `yaml:"delegated_audience,omitempty"`
+	DelegatedScope    string            `yaml:"delegated_scope,omitempty"`
 	IsDisabled        bool              `yaml:"disabled,omitempty"`
 	Password          string            `yaml:"password,omitempty"`
 	Recorder          Recorder          `yaml:"recorder,omitempty"`

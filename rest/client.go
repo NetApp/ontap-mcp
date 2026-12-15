@@ -33,6 +33,16 @@ type Client struct {
 	remote          ontap.Remote
 	initOnce        sync.Once
 	jobPollInterval time.Duration
+	tokens          TokenSource
+}
+
+type TokenSource interface {
+	Token(ctx context.Context, audience, scope string) (string, error)
+}
+
+func (c *Client) WithTokenSource(ts TokenSource) *Client {
+	c.tokens = ts
+	return c
 }
 
 // credentials holds authentication information
@@ -190,8 +200,7 @@ func (c *Client) getHTTPClient() *http.Client {
 		}
 	})
 
-	// If we just initialized the client, fetch cluster info and send MCP version
-	if wasInitialized {
+	if wasInitialized && !c.poller.IsDelegated() {
 		remote, err := c.GetClusterInfo(context.Background())
 		if err == nil {
 			c.remote = remote
@@ -283,8 +292,13 @@ func (c *Client) buildAndExecuteRequest(ctx context.Context, builder *requests.B
 }
 
 // getAuth returns the appropriate authentication credentials
-// Priority: credentials_script > credentials_file > inline config
+// Delegated pollers use only the calling user's exchanged token.
+// Otherwise, priority: credentials_script > credentials_file > inline config
 func (c *Client) getAuth(ctx context.Context) (credentials, error) {
+	if c.poller.IsDelegated() {
+		return c.getDelegatedCredentials(ctx)
+	}
+
 	// If credentials_script is configured, use it
 	if c.poller.CredentialsScript.Path != "" {
 		return c.getScriptCredentials(ctx)
@@ -301,6 +315,20 @@ func (c *Client) getAuth(ctx context.Context) (credentials, error) {
 		Password:  c.poller.Password,
 		AuthToken: "",
 	}, nil
+}
+
+func (c *Client) getDelegatedCredentials(ctx context.Context) (credentials, error) {
+	if c.tokens == nil {
+		return credentials{}, fmt.Errorf("poller %s uses auth_mode delegated but token exchange is not configured", c.poller.Name)
+	}
+	token, err := c.tokens.Token(ctx, c.poller.DelegatedAudience, c.poller.DelegatedScope)
+	if err != nil {
+		return credentials{}, err
+	}
+	if token == "" {
+		return credentials{}, errors.New("delegated authentication returned an empty token")
+	}
+	return credentials{AuthToken: token}, nil
 }
 
 // getFileCredentials fetches credentials from the configured file

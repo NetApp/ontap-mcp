@@ -11,9 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/golang-jwt/jwt/v5"
-	"github.com/modelcontextprotocol/go-sdk/auth"
-	"github.com/netapp/ontap-mcp/config"
 	"io"
 	"log/slog"
 	"math/big"
@@ -22,6 +19,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/netapp/ontap-mcp/config"
+	"github.com/netapp/ontap-mcp/delegated"
 )
 
 func (a *App) OAuthMiddleware(next http.Handler) http.Handler {
@@ -81,13 +83,20 @@ func (a *App) verifyBearerToken(_ context.Context, tokenString string, _ *http.R
 	if a.scope != "" {
 		scopes = []string{a.scope}
 	}
-	return &auth.TokenInfo{
+	info := &auth.TokenInfo{
 		Scopes:     scopes,
 		Expiration: exp.Time,
 		Extra: map[string]any{
-			"claims": claims,
+			extraClaims: claims,
 		},
-	}, nil
+	}
+	if a.exchanger != nil {
+		info.Extra[extraToken] = tokenString
+		if iss, _ := claims["iss"].(string); iss != "" {
+			info.UserID = iss + "|" + subjectOf(claims)
+		}
+	}
+	return info, nil
 }
 
 func (a *App) validateAudience(claims jwt.MapClaims) bool {
@@ -590,35 +599,64 @@ func getSigningKeyAndMethod(token *jwt.Token, algoUpper string) error {
 	return nil
 }
 
-func getJwksURI(issuer string, httpClient *http.Client, logger *slog.Logger) (string, error) {
+func discoverOIDC(issuer string, httpClient *http.Client, logger *slog.Logger) (OIDCConfig, error) {
 	if strings.HasPrefix(issuer, "http://") {
 		logger.Warn("Issuer starts with http and not https", slog.String("issuer", issuer))
 	}
 	discoveryEndpoint := strings.TrimSuffix(issuer, "/") + "/.well-known/openid-configuration"
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, discoveryEndpoint, http.NoBody)
 	if err != nil {
-		return "", err
+		return OIDCConfig{}, err
 	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", err
+		return OIDCConfig{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to fetch config, status: %d", resp.StatusCode)
+		return OIDCConfig{}, fmt.Errorf("failed to fetch config, status: %d", resp.StatusCode)
 	}
 
 	var OIDCconfigData OIDCConfig
 	if err := json.NewDecoder(resp.Body).Decode(&OIDCconfigData); err != nil {
-		return "", err
+		return OIDCConfig{}, err
 	}
 
 	jwksURI := OIDCconfigData.JwksURI
 	if u, e := url.Parse(jwksURI); e != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", fmt.Errorf("jwks_uri must be an http(s) URL, got %q", jwksURI)
+		return OIDCConfig{}, fmt.Errorf("jwks_uri must be an http(s) URL, got %q", jwksURI)
 	}
 
-	return jwksURI, nil
+	return OIDCconfigData, nil
+}
+
+const (
+	extraClaims = "claims"
+	extraToken  = "token"
+)
+
+func identityFromTokenInfo(ti *auth.TokenInfo) (delegated.Identity, bool) {
+	if ti == nil {
+		return delegated.Identity{}, false
+	}
+	token, _ := ti.Extra[extraToken].(string)
+	if token == "" {
+		return delegated.Identity{}, false
+	}
+	id := delegated.Identity{Token: token, Expiry: ti.Expiration}
+	if claims, ok := ti.Extra[extraClaims].(jwt.MapClaims); ok {
+		id.Issuer, _ = claims["iss"].(string)
+		id.Subject = subjectOf(claims)
+	}
+	return id, true
+}
+
+func subjectOf(claims jwt.MapClaims) string {
+	if sub, ok := claims["sub"].(string); ok && sub != "" {
+		return sub
+	}
+	oid, _ := claims["oid"].(string)
+	return oid
 }

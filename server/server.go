@@ -28,6 +28,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/netapp/ontap-mcp/catalog"
 	"github.com/netapp/ontap-mcp/config"
+	"github.com/netapp/ontap-mcp/delegated"
 	"github.com/netapp/ontap-mcp/descriptions"
 	"github.com/netapp/ontap-mcp/ontap"
 	"github.com/netapp/ontap-mcp/rest"
@@ -73,6 +74,7 @@ type App struct {
 	clusterIndex   map[string]string // lowercase name → canonical config name
 	certFile       string
 	keyFile        string
+	exchanger      *delegated.Exchanger // non-nil when any poller uses auth_mode: delegated
 }
 
 type cachedVersion struct {
@@ -88,8 +90,9 @@ type jwksResponse struct {
 }
 
 type OIDCConfig struct {
-	Issuer  string `json:"issuer"`
-	JwksURI string `json:"jwks_uri"`
+	Issuer        string `json:"issuer"`
+	JwksURI       string `json:"jwks_uri"`
+	TokenEndpoint string `json:"token_endpoint"`
 }
 
 type jwkKey struct {
@@ -135,6 +138,7 @@ func NewApp(cfg *config.ONTAP, o Options, logger *slog.Logger) (*App, error) {
 	audience := ""
 	oauthEnabled := false
 	var algOverride []string
+	var oidc OIDCConfig
 
 	if cfg.McpAuth != nil {
 		issuer = strings.TrimSpace(cfg.McpAuth.Issuer)
@@ -142,10 +146,11 @@ func NewApp(cfg *config.ONTAP, o Options, logger *slog.Logger) (*App, error) {
 		if issuer == "" || audience == "" {
 			return nil, errors.New("McpAuth.issuer and McpAuth.audience both are required to enable OAuth")
 		}
-		jwksURI, err = getJwksURI(issuer, httpClient, logger)
+		oidc, err = discoverOIDC(issuer, httpClient, logger)
 		if err != nil {
 			return nil, fmt.Errorf("failed to discover jwks_uri from issuer %s, Error: %w", issuer, err)
 		}
+		jwksURI = oidc.JwksURI
 		algOverride = normalizeAlgs(cfg.McpAuth.Alg)
 
 		if cfg.McpAuth.Scope != "" {
@@ -156,7 +161,13 @@ func NewApp(cfg *config.ONTAP, o Options, logger *slog.Logger) (*App, error) {
 		logger.Error("OAuth bearer auth disabled as McpAuth is not configured. Falling back to non-oauth workflow")
 	}
 
+	exchanger, err := newDelegatedExchanger(cfg, oidc.TokenEndpoint, o.TestHTTPClient, logger)
+	if err != nil {
+		return nil, err
+	}
+
 	app := &App{
+		exchanger:    exchanger,
 		cfg:          cfg,
 		logger:       logger,
 		options:      o,
@@ -195,6 +206,44 @@ func NewApp(cfg *config.ONTAP, o Options, logger *slog.Logger) (*App, error) {
 	}
 
 	return app, nil
+}
+
+func newDelegatedExchanger(cfg *config.ONTAP, discoveredEndpoint string, testClient *http.Client, logger *slog.Logger) (*delegated.Exchanger, error) {
+	var names []string
+	for name, p := range cfg.Pollers {
+		switch p.AuthMode {
+		case "", config.AuthModePoller:
+			continue
+		case config.AuthModeDelegated:
+		default:
+			return nil, fmt.Errorf("poller %q: auth_mode must be %q or %q, got %q", name, config.AuthModePoller, config.AuthModeDelegated, p.AuthMode)
+		}
+		if strings.TrimSpace(p.DelegatedAudience) == "" {
+			return nil, fmt.Errorf("poller %q: auth_mode delegated requires delegated_audience (the audience ONTAP's OAuth 2.0 client expects)", name)
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	sort.Strings(names)
+	if cfg.McpAuth == nil {
+		return nil, fmt.Errorf("pollers %v use auth_mode delegated, which requires the McpAuth section", names)
+	}
+	if cfg.McpAuth.TokenExchange == nil {
+		return nil, fmt.Errorf("pollers %v use auth_mode delegated, which requires McpAuth.token_exchange", names)
+	}
+
+	httpClient := testClient
+	if httpClient == nil {
+		httpClient = &http.Client{}
+	}
+	ex, err := delegated.NewExchanger(cfg.McpAuth.TokenExchange, discoveredEndpoint, httpClient, logger)
+	if err != nil {
+		return nil, err
+	}
+	logger.Info("delegated authentication enabled; these pollers call ONTAP as the signed-in user", slog.Any("pollers", names))
+	return ex, nil
 }
 
 func (a *App) StartServer() {
@@ -940,10 +989,16 @@ func (a *App) getClient(cluster string) (*rest.Client, error) {
 		return nil, fmt.Errorf("cluster %s not found", cluster)
 	}
 	poller := a.cfg.Pollers[canonical]
+	var client *rest.Client
 	if a.options.TestHTTPClient != nil {
-		return rest.NewWithClient(poller, a.options.TestHTTPClient), nil
+		client = rest.NewWithClient(poller, a.options.TestHTTPClient)
+	} else {
+		client = rest.New(poller)
 	}
-	return rest.New(poller), nil
+	if poller.IsDelegated() && a.exchanger != nil {
+		client.WithTokenSource(a.exchanger)
+	}
+	return client, nil
 }
 
 var (
@@ -1002,12 +1057,22 @@ func addTool[In, Out any](a *App, server *mcp.Server, name string, description s
 					res = errorResult(fmt.Errorf("internal error in tool %s", name))
 				}
 			}()
-			res, out, err = handler(ctx, req, params)
+			res, out, err = handler(a.withIdentity(ctx, req), req, params)
 		}()
 		return res, out, err
 	}
 
 	mcp.AddTool(server, tt, safeHandler)
+}
+
+func (a *App) withIdentity(ctx context.Context, req *mcp.CallToolRequest) context.Context {
+	if a.exchanger == nil || req == nil || req.Extra == nil {
+		return ctx
+	}
+	if id, ok := identityFromTokenInfo(req.Extra.TokenInfo); ok {
+		return delegated.WithIdentity(ctx, id)
+	}
+	return ctx
 }
 
 type loggingResponseWriter struct {
