@@ -45,8 +45,13 @@ func TestStartCmdSessionTimeout(t *testing.T) {
 	}{
 		{name: "default is 24h", args: []string{"start", "--stateless=false"}, want: 24 * time.Hour},
 		{name: "flag overrides default", args: []string{"start", "--stateless=false", "--session-timeout", "10m"}, want: 10 * time.Minute},
+		{name: "flag before --stateless=false", args: []string{"start", "--session-timeout", "10m", "--stateless=false"}, want: 10 * time.Minute},
 		{name: "zero disables", args: []string{"start", "--stateless=false", "--session-timeout", "0"}, want: 0},
+		{name: "rejected in default stateless mode", args: []string{"start", "--session-timeout", "10m"}, wantErr: "--session-timeout requires --stateless=false"},
+		{name: "zero rejected in default stateless mode", args: []string{"start", "--session-timeout", "0"}, wantErr: "--session-timeout requires --stateless=false"},
+		{name: "rejected with explicit --stateless", args: []string{"start", "--stateless", "--session-timeout", "10m"}, wantErr: "--session-timeout requires --stateless=false"},
 		{name: "negative is rejected", args: []string{"start", "--stateless=false", "--session-timeout=-5m"}, wantErr: "--session-timeout must be 0 (disabled) or positive"},
+		{name: "negative is rejected in default mode", args: []string{"start", "--session-timeout=-5m"}, wantErr: "--session-timeout must be 0 (disabled) or positive"},
 		{name: "invalid is rejected", args: []string{"start", "--stateless=false", "--session-timeout", "soon"}, wantErr: "invalid duration"},
 		{name: "empty is rejected", args: []string{"start", "--stateless=false", "--session-timeout="}, wantErr: "invalid duration"},
 	}
