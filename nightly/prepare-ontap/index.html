@@ -937,6 +937,18 @@ If you use Harvest, this file shares the same format as the <code>harvest.yml</c
 <td>false</td>
 </tr>
 <tr>
+<td><code>disabled</code></td>
+<td>optional, bool</td>
+<td>Set to <code>true</code> to skip this poller, the same as in Harvest. In a config shared with Harvest, this also stops Harvest from polling the cluster.</td>
+<td>false</td>
+</tr>
+<tr>
+<td><code>client_timeout</code></td>
+<td>optional, string</td>
+<td>Maximum time for one HTTP request to the cluster, as a duration (<code>30s</code>, <code>1m</code>) or a number of seconds (<code>30</code>). Invalid, zero or negative values log a warning at startup and use the default.</td>
+<td>2m</td>
+</tr>
+<tr>
 <td><code>credentials_file</code></td>
 <td>optional, string</td>
 <td>Path to a yaml file that contains cluster credentials. The file should have the same shape as ontap.yaml. Path can be relative to ontap.yaml or absolute.</td>
@@ -1083,7 +1095,12 @@ ONTAP-MCP will include the <code>authToken</code> in the HTTP request's authoriz
 <p><div class="highlight"><pre><span></span><code><span class="nt">authToken</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJEcEVkRmgyODlaTXpYR25OekFvaWhTZ0FaUnBtVlVZSDJ3R3dXb0VIWVE0In0.eyJleHAiOjE3MjE4Mj</span>
 </code></pre></div>
 When using <code>authToken</code>, the <code>username</code> and <code>password</code> fields are ignored if they are present in the script's output.</p>
-<p>If the script doesn't finish within the specified <code>timeout</code>, ONTAP-MCP will terminate the script and any spawned processes.</p>
+<p>If the script doesn't finish within the specified <code>timeout</code>, ONTAP-MCP kills the script. Processes the script started are not killed; once the script exits or is killed, ONTAP-MCP stops waiting for their output after 200 ms.</p>
+<p>Scripts can run in parallel, so they must be safe to run concurrently: <code>list_registered_clusters</code> checks up to 50 clusters at once, and tool calls run scripts independently.
+If your script calls a rate-limited service, lower <code>--list-concurrency</code> (see <a href="../install/#configuration">Configuration</a>) or set a longer <code>schedule</code> so cached credentials are reused.</p>
+<p>If ONTAP rejects cached credentials (HTTP 401), for example after a password rotation, ONTAP-MCP runs the script again and retries the request once, but only if the script returns different credentials.
+Credentials the script has just returned are not retried, and neither are rejected credentials; resending them would count as another failed login.
+If your script returns tokens that expire sooner than <code>schedule</code>, set <code>schedule</code> to the token lifetime to avoid that extra round trip.</p>
 <p>Credential scripts are defined under the <code>credentials_script</code> section within <code>Pollers</code> in your <code>ontap.yaml</code>.
 Below are the options for the <code>credentials_script</code> section:</p>
 <table>
@@ -1105,13 +1122,13 @@ Below are the options for the <code>credentials_script</code> section:</p>
 <tr>
 <td>schedule</td>
 <td>go duration or <code>always</code></td>
-<td>Schedule for calling the authentication script. If set to <code>always</code>, the script is called every time a password is requested; otherwise, the previously cached value is used.</td>
+<td>Schedule for calling the authentication script. If set to <code>always</code>, the script is called every time a password is requested; otherwise, the previously cached value is used. <code>always</code> ignores case; zero or negative durations behave like <code>always</code>. Invalid values use <code>24h</code> and log a warning at startup.</td>
 <td>24h</td>
 </tr>
 <tr>
 <td>timeout</td>
 <td>go duration</td>
-<td>Maximum time ONTAP-MCP will wait for the script to finish before terminating it and its descendants.</td>
+<td>Maximum time ONTAP-MCP will wait for the script to finish before killing it. Processes the script started are not killed.</td>
 <td>10s</td>
 </tr>
 </tbody>

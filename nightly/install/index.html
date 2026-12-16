@@ -907,6 +907,14 @@ By default, it looks for <code>ontap.yaml</code> in its working directory (<code
 <td>Disable all mutating operations. Only read-only tools are registered.</td>
 </tr>
 <tr>
+<td><code>--list-deadline</code></td>
+<td>Time limit for <code>list_registered_clusters</code>, default <code>20s</code>. Clusters that have not answered by then are reported as <code>timeout</code>, and clusters it had no time to check as <code>not checked: deadline reached</code>. Errors are cached for 5 minutes, so a fixed cluster (for example a newly added account that was returning <code>HTTP 401</code>) keeps showing the old error until then or until the server restarts.</td>
+</tr>
+<tr>
+<td><code>--list-concurrency</code></td>
+<td>How many clusters <code>list_registered_clusters</code> checks at once, default <code>50</code>. Each check can run a credentials script, so lower it if the script calls a rate-limited service. It limits only <code>list_registered_clusters</code>: other tool calls can still run credentials scripts in parallel.</td>
+</tr>
+<tr>
 <td><code>--stateless</code></td>
 <td>Keep no per-client MCP sessions (default). Set <code>--stateless=false</code> only if your MCP client needs sessions; don't use it behind proxies or gateways that drop session headers.</td>
 </tr>
