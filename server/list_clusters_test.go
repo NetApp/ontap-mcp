@@ -86,30 +86,15 @@ func listLimits(deadline time.Duration, concurrency int) func(*App) {
 	}
 }
 
-func TestListClustersReportsErrorsWithinDeadline(t *testing.T) {
-	handlers := map[string]http.Handler{
-		"alpha": http.HandlerFunc(hang),
-		"beta":  http.HandlerFunc(unauthorizedEmpty),
-		"gamma": clusterOK(listCDOT),
-	}
-	cs, _ := newHandlerSession(t, "multiplex", handlers, sessionOptions{app: listLimits(300*time.Millisecond, 2)})
-
-	text, isErr := callTool(t, cs, "list_registered_clusters", map[string]any{})
-
-	assert.False(t, isErr)
-	assert.Equal(t, text, `[{"name":"alpha","ontap_version":"","model":"","error":"timeout"},`+
-		`{"name":"beta","ontap_version":"","model":"","error":"HTTP 401"},`+
-		`{"name":"gamma","ontap_version":"9.16","model":"cdot"}]`)
-}
-
 func TestListClustersCachesProbeFailures(t *testing.T) {
 	dead := counting(hang)
 	denied := counting(unauthorizedEmpty)
-	cs, _ := newHandlerSession(t, "multiplex", map[string]http.Handler{"dead": dead, "denied": denied},
-		sessionOptions{app: listLimits(200*time.Millisecond, 2)})
+	cs, _ := newHandlerSession(t, "multiplex", map[string]http.Handler{"dead": dead, "denied": denied, "gamma": clusterOK(listCDOT)},
+		sessionOptions{app: listLimits(200*time.Millisecond, 3)})
 
 	want := `[{"name":"dead","ontap_version":"","model":"","error":"timeout"},` +
-		`{"name":"denied","ontap_version":"","model":"","error":"HTTP 401"}]`
+		`{"name":"denied","ontap_version":"","model":"","error":"HTTP 401"},` +
+		`{"name":"gamma","ontap_version":"9.16","model":"cdot"}]`
 	for range 2 {
 		text, isErr := callTool(t, cs, "list_registered_clusters", map[string]any{})
 		assert.False(t, isErr)

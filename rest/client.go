@@ -303,31 +303,53 @@ func (c *Client) buildAndExecuteRequest(ctx context.Context, builder *requests.B
 
 // execute authenticates and sends the request, without sending the version tag.
 func (c *Client) execute(ctx context.Context, builder *requests.Builder) error {
-	creds, err := c.getAuth(ctx)
+	creds, cached, err := c.getAuth(ctx)
 	if err != nil {
 		return err
 	}
 
-	if creds.AuthToken != "" {
-		builder = builder.Bearer(creds.AuthToken)
-	} else {
-		builder = builder.BasicAuth(creds.Username, creds.Password)
+	err = fetch(ctx, builder, creds)
+	if !isUnauthorized(err) || c.poller.CredentialsScript.Path == "" {
+		return err
 	}
+	c.credCache.clearIf(creds)
 
-	err = builder.Fetch(ctx)
-
-	// Rerun the credentials script next time. No retry: repeated failed logins can lock the account.
-	var ce ontap.ClusterError
-	if errors.As(err, &ce) && ce.StatusCode == http.StatusUnauthorized {
-		c.credCache.clear()
+	// Retry once, only when cached credentials were rejected and newer ones exist: resending
+	// rejected or just-fetched credentials is another failed login and can lock the account.
+	if !cached {
+		return err
 	}
-
+	fresh, _, ferr := c.getAuth(ctx) // reuses credentials another request already refreshed
+	if ferr != nil {
+		return ferr
+	}
+	if fresh == creds {
+		c.credCache.clearIf(creds)
+		return err
+	}
+	err = fetch(ctx, builder, fresh)
+	if isUnauthorized(err) {
+		c.credCache.clearIf(fresh)
+	}
 	return err
 }
 
-// getAuth returns the appropriate authentication credentials
+func fetch(ctx context.Context, builder *requests.Builder, creds credentials) error {
+	if creds.AuthToken != "" {
+		return builder.Bearer(creds.AuthToken).Fetch(ctx)
+	}
+	return builder.BasicAuth(creds.Username, creds.Password).Fetch(ctx)
+}
+
+func isUnauthorized(err error) bool {
+	var ce ontap.ClusterError
+	return errors.As(err, &ce) && ce.StatusCode == http.StatusUnauthorized
+}
+
+// getAuth returns the appropriate authentication credentials and whether they came
+// from the script cache.
 // Priority: credentials_script > credentials_file > inline config
-func (c *Client) getAuth(ctx context.Context) (credentials, error) {
+func (c *Client) getAuth(ctx context.Context) (credentials, bool, error) {
 	// If credentials_script is configured, use it
 	if c.poller.CredentialsScript.Path != "" {
 		return c.getScriptCredentials(ctx)
@@ -335,7 +357,8 @@ func (c *Client) getAuth(ctx context.Context) (credentials, error) {
 
 	// If credentials_file is configured, use it
 	if c.poller.CredentialsFile != "" {
-		return c.getFileCredentials()
+		creds, err := c.getFileCredentials()
+		return creds, false, err
 	}
 
 	// Use inline config credentials
@@ -343,7 +366,7 @@ func (c *Client) getAuth(ctx context.Context) (credentials, error) {
 		Username:  c.poller.Username,
 		Password:  c.poller.Password,
 		AuthToken: "",
-	}, nil
+	}, false, nil
 }
 
 // getFileCredentials fetches credentials from the configured file
@@ -365,19 +388,20 @@ func (c *Client) getFileCredentials() (credentials, error) {
 	}, nil
 }
 
-// getScriptCredentials fetches credentials from the configured script
-func (c *Client) getScriptCredentials(ctx context.Context) (credentials, error) {
+// getScriptCredentials fetches credentials from the configured script. The bool reports
+// whether they came from the cache.
+func (c *Client) getScriptCredentials(ctx context.Context) (credentials, bool, error) {
 	schedule := parseSchedule(c.poller.CredentialsScript.Schedule)
 
 	// Check if we need to refresh credentials
 	if !c.credCache.shouldRefreshCredentials(schedule) {
-		return c.credCache.getCredentials(), nil
+		return c.credCache.getCredentials(), true, nil
 	}
 
 	// Execute the script to get new credentials
 	response, err := executeCredentialsScript(ctx, c.poller)
 	if err != nil {
-		return credentials{}, err
+		return credentials{}, false, err
 	}
 
 	// Determine username: use script response if provided, otherwise use config
@@ -393,7 +417,7 @@ func (c *Client) getScriptCredentials(ctx context.Context) (credentials, error) 
 		Username:  username,
 		Password:  response.Password,
 		AuthToken: response.AuthToken,
-	}, nil
+	}, false, nil
 }
 
 // supportsMcpTag reports whether v is ONTAP 9.11.1 or later.

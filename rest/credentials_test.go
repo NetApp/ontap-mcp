@@ -50,6 +50,21 @@ func TestParseSchedule(t *testing.T) {
 			schedule: "invalid",
 			want:     24 * time.Hour,
 		},
+		{
+			name:     "zero means always",
+			schedule: "0s",
+			want:     0,
+		},
+		{
+			name:     "negative means always",
+			schedule: "-5m",
+			want:     0,
+		},
+		{
+			name:     "always ignores case",
+			schedule: "ALWAYS",
+			want:     0,
+		},
 	}
 
 	for _, tt := range tests {
@@ -542,7 +557,7 @@ func TestClient_GetAuth_NoScript(t *testing.T) {
 	client := New(poller)
 	ctx := context.Background()
 
-	creds, err := client.getAuth(ctx)
+	creds, _, err := client.getAuth(ctx)
 
 	if err != nil {
 		t.Fatalf("getAuth() error = %v", err)
@@ -591,7 +606,7 @@ echo "username: scriptuser"
 	client := New(poller)
 	ctx := context.Background()
 
-	creds, err := client.getAuth(ctx)
+	creds, _, err := client.getAuth(ctx)
 
 	if err != nil {
 		t.Fatalf("getAuth() error = %v", err)
@@ -639,7 +654,7 @@ echo "password: scriptpass"
 	client := New(poller)
 	ctx := context.Background()
 
-	creds, err := client.getAuth(ctx)
+	creds, _, err := client.getAuth(ctx)
 
 	if err != nil {
 		t.Fatalf("getAuth() error = %v", err)
@@ -692,12 +707,12 @@ echo "password: pass$count"
 	client := New(poller)
 	ctx := context.Background()
 
-	creds1, err := client.getAuth(ctx)
+	creds1, _, err := client.getAuth(ctx)
 	if err != nil {
 		t.Fatalf("getAuth() first call error = %v", err)
 	}
 
-	creds2, err := client.getAuth(ctx)
+	creds2, _, err := client.getAuth(ctx)
 	if err != nil {
 		t.Fatalf("getAuth() second call error = %v", err)
 	}
@@ -750,12 +765,12 @@ echo "password: pass$count"
 	client := New(poller)
 	ctx := context.Background()
 
-	creds1, err := client.getAuth(ctx)
+	creds1, _, err := client.getAuth(ctx)
 	if err != nil {
 		t.Fatalf("getAuth() first call error = %v", err)
 	}
 
-	creds2, err := client.getAuth(ctx)
+	creds2, _, err := client.getAuth(ctx)
 	if err != nil {
 		t.Fatalf("getAuth() second call error = %v", err)
 	}
@@ -802,7 +817,7 @@ echo "authToken: bearer-token-123"
 	client := New(poller)
 	ctx := context.Background()
 
-	creds, err := client.getAuth(ctx)
+	creds, _, err := client.getAuth(ctx)
 
 	if err != nil {
 		t.Fatalf("getAuth() error = %v", err)
@@ -1033,7 +1048,7 @@ func TestClient_GetAuth_WithCredentialsFile(t *testing.T) {
 	client := New(poller)
 	ctx := context.Background()
 
-	creds, err := client.getAuth(ctx)
+	creds, _, err := client.getAuth(ctx)
 
 	if err != nil {
 		t.Fatalf("getAuth() error = %v", err)
@@ -1074,7 +1089,7 @@ func TestClient_GetAuth_CredentialsFileUsernameFromConfig(t *testing.T) {
 	client := New(poller)
 	ctx := context.Background()
 
-	creds, err := client.getAuth(ctx)
+	creds, _, err := client.getAuth(ctx)
 
 	if err != nil {
 		t.Fatalf("getAuth() error = %v", err)
@@ -1138,7 +1153,7 @@ echo "username: scriptuser"
 	client := New(poller)
 	ctx := context.Background()
 
-	creds, err := client.getAuth(ctx)
+	creds, _, err := client.getAuth(ctx)
 	if err != nil {
 		t.Fatalf("getAuth() error = %v", err)
 	}
@@ -1160,7 +1175,7 @@ echo "username: scriptuser"
 	}
 
 	client2 := New(poller2)
-	creds2, err := client2.getAuth(ctx)
+	creds2, _, err := client2.getAuth(ctx)
 	if err != nil {
 		t.Fatalf("getAuth() error = %v", err)
 	}
@@ -1181,7 +1196,7 @@ echo "username: scriptuser"
 	}
 
 	client3 := New(poller3)
-	creds3, err := client3.getAuth(ctx)
+	creds3, _, err := client3.getAuth(ctx)
 	if err != nil {
 		t.Fatalf("getAuth() error = %v", err)
 	}

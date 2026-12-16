@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -255,8 +257,146 @@ func TestUnauthorizedClearsScriptCredentials(t *testing.T) {
 		assert.True(t, errors.As(err, &ce))
 		assert.Equal(t, ce.StatusCode, http.StatusUnauthorized)
 		assert.Contains(t, err.Error(), "HTTP 401")
-		// One request per call: the 401 is not retried, but the next call runs the script again.
+		// One request and one script run per call: just-fetched credentials are not retried.
 		assert.Equal(t, requests.Load(), int32(i))
 		assert.Equal(t, scriptRuns(), i)
 	}
+}
+
+// retryCluster is a cluster stub that accepts only the password or token in accept ("*" accepts
+// any), and a script that prints the secret file: FAIL makes it exit 1, MINT prints a new token
+// on every run.
+type retryCluster struct {
+	c          *Client
+	accept     atomic.Value
+	requests   atomic.Int32
+	secretFile string
+	runsFile   string
+}
+
+func newRetryCluster(t *testing.T, token, inline bool, schedule string) *retryCluster {
+	t.Helper()
+	dir := t.TempDir()
+	rc := &retryCluster{secretFile: filepath.Join(dir, "secret"), runsFile: filepath.Join(dir, "runs")}
+	rc.accept.Store("*")
+	rc.setSecret(t, "old")
+	key := "password"
+	if token {
+		key = "authToken"
+	}
+	script := filepath.Join(dir, "creds.sh")
+	body := "#!/bin/sh\necho run >> " + rc.runsFile + "\ns=$(cat " + rc.secretFile + ")\n" +
+		"[ \"$s\" = FAIL ] && exit 1\n" +
+		"[ \"$s\" = MINT ] && s=tok$(wc -l < " + rc.runsFile + " | tr -d ' ')\n" +
+		"echo \"" + key + ": $s\"\n"
+	//nolint:gosec // G306: the script must be executable
+	assert.Nil(t, os.WriteFile(script, []byte(body), 0700))
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc.requests.Add(1)
+		b, _ := io.ReadAll(r.Body)
+		assert.Equal(t, string(b), `{"name":"v1"}`)
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if _, pw, ok := r.BasicAuth(); ok {
+			got = pw
+		}
+		if accept := rc.accept.Load().(string); accept != "*" && got != accept {
+			// Keep concurrent rejected requests in flight together.
+			time.Sleep(50 * time.Millisecond)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(ts.Close)
+
+	p := &config.Poller{Name: "c1", Addr: ts.Listener.Addr().String(), Username: "u", UseInsecureTLS: new(true)}
+	if inline {
+		p.Password = "old"
+	} else {
+		p.CredentialsScript = config.CredentialsScript{Path: script, Schedule: schedule}
+	}
+	rc.c = New(p)
+	return rc
+}
+
+func (rc *retryCluster) setSecret(t *testing.T, s string) {
+	t.Helper()
+	assert.Nil(t, os.WriteFile(rc.secretFile, []byte(s), 0600))
+}
+
+func (rc *retryCluster) post() error {
+	c := rc.c
+	return c.execute(context.Background(), c.baseRequestBuilder("/api/storage/volumes", nil, nil).BodyJSON(map[string]string{"name": "v1"}))
+}
+
+func (rc *retryCluster) scriptRuns() int {
+	b, _ := os.ReadFile(rc.runsFile)
+	return strings.Count(string(b), "run")
+}
+
+func TestUnauthorizedRetry(t *testing.T) {
+	tests := []struct {
+		name         string
+		token        bool
+		inline       bool
+		schedule     string // default 24h
+		secret       string // script output after the warm-up call
+		accept       string // credential the cluster accepts after the warm-up call
+		wantOK       bool
+		wantCredErr  bool
+		wantRequests int32
+		wantRuns     int
+	}{
+		{name: "password rotated", secret: "new", accept: "new", wantOK: true, wantRequests: 2, wantRuns: 1},
+		{name: "token expired", token: true, secret: "new", accept: "new", wantOK: true, wantRequests: 2, wantRuns: 1},
+		{name: "script returns rejected password", secret: "old", accept: "new", wantRequests: 1, wantRuns: 1},
+		{name: "retry rejected too", secret: "new", accept: "other", wantRequests: 2, wantRuns: 1},
+		{name: "script fails on rerun", secret: "FAIL", accept: "new", wantCredErr: true, wantRequests: 1, wantRuns: 1},
+		{name: "always with minted token", token: true, schedule: "always", secret: "MINT", accept: "none", wantRequests: 1, wantRuns: 1},
+		{name: "inline password", inline: true, accept: "new", wantRequests: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rc := newRetryCluster(t, tt.token, tt.inline, cmp.Or(tt.schedule, "24h"))
+			assert.Nil(t, rc.post())
+			rc.requests.Store(0)
+			runsBefore := rc.scriptRuns()
+			rc.setSecret(t, tt.secret)
+			rc.accept.Store(tt.accept)
+
+			err := rc.post()
+			assert.Equal(t, err == nil, tt.wantOK)
+			switch {
+			case tt.wantCredErr:
+				assert.True(t, errors.Is(err, ErrCredentials))
+			case !tt.wantOK:
+				assert.True(t, isUnauthorized(err))
+			}
+			assert.Equal(t, rc.requests.Load(), tt.wantRequests)
+			assert.Equal(t, rc.scriptRuns()-runsBefore, tt.wantRuns)
+		})
+	}
+}
+
+func TestUnauthorizedRetryConcurrent(t *testing.T) {
+	rc := newRetryCluster(t, false, false, "24h")
+	rc.accept.Store("old")
+	assert.Nil(t, rc.post())
+	runsBefore := rc.scriptRuns()
+	rc.setSecret(t, "new")
+	rc.accept.Store("new")
+
+	var g sync.WaitGroup
+	errs := make([]error, 5)
+	for i := range errs {
+		g.Go(func() { errs[i] = rc.post() })
+	}
+	g.Wait()
+	for _, err := range errs {
+		assert.Nil(t, err)
+	}
+	// Requests rejected together may each run the script; none waits on another.
+	runs := rc.scriptRuns() - runsBefore
+	assert.True(t, runs >= 1 && runs <= len(errs))
 }

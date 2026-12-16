@@ -188,11 +188,17 @@ func NewApp(cfg *config.ONTAP, o Options, logger *slog.Logger) (*App, error) {
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Pollers)) {
-		if _, err := cfg.Pollers[name].ParseClientTimeout(); err != nil {
+		p := cfg.Pollers[name]
+		if _, err := p.ParseClientTimeout(); err != nil {
 			logger.Warn("ignoring client_timeout, using default",
 				slog.String("poller", name),
 				slog.Duration("default", config.DefaultClientTimeout),
 				slog.String("error", err.Error()))
+		}
+		if p.CredentialsScript.Path != "" && !rest.ValidSchedule(p.CredentialsScript.Schedule) {
+			logger.Warn("invalid credentials_script schedule, using 24h",
+				slog.String("poller", name),
+				slog.String("schedule", p.CredentialsScript.Schedule))
 		}
 	}
 

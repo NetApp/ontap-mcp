@@ -246,13 +246,17 @@ If the script doesn't finish within the specified `timeout`, ONTAP-MCP kills the
 Scripts can run in parallel, so they must be safe to run concurrently: `list_registered_clusters` checks up to 50 clusters at once, and tool calls run scripts independently.
 If your script calls a rate-limited service, lower `--list-concurrency` (see [Configuration](install.md#configuration)) or set a longer `schedule` so cached credentials are reused.
 
+If ONTAP rejects cached credentials (HTTP 401), for example after a password rotation, ONTAP-MCP runs the script again and retries the request once, but only if the script returns different credentials.
+Credentials the script has just returned are not retried, and neither are rejected credentials; resending them would count as another failed login.
+If your script returns tokens that expire sooner than `schedule`, set `schedule` to the token lifetime to avoid that extra round trip.
+
 Credential scripts are defined under the `credentials_script` section within `Pollers` in your `ontap.yaml`.
 Below are the options for the `credentials_script` section:
 
 | parameter | type                    | description                                                                                                                                                                  | default |
 |-----------|-------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
 | path      | string                  | Absolute path to the script that takes two arguments: `addr` and `username`, in that order.                                                                                  |         |
-| schedule  | go duration or `always` | Schedule for calling the authentication script. If set to `always`, the script is called every time a password is requested; otherwise, the previously cached value is used. | 24h     |
+| schedule  | go duration or `always` | Schedule for calling the authentication script. If set to `always`, the script is called every time a password is requested; otherwise, the previously cached value is used. `always` ignores case; zero or negative durations behave like `always`. Invalid values use `24h` and log a warning at startup. | 24h     |
 | timeout   | go duration             | Maximum time ONTAP-MCP will wait for the script to finish before killing it. Processes the script started are not killed.                                                    | 10s     |
 
 ### Example

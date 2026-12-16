@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -108,10 +109,10 @@ func executeCredentialsScript(ctx context.Context, poller *config.Poller) (*scri
 	return &response, nil
 }
 
-// parseSchedule converts a schedule to a duration. "always" returns 0;
-// empty or invalid returns 24h.
+// parseSchedule converts a schedule to a duration. "always", zero and negative return 0,
+// as in Harvest; empty or invalid returns 24h.
 func parseSchedule(schedule string) time.Duration {
-	if schedule == "always" {
+	if strings.EqualFold(schedule, "always") {
 		return 0
 	}
 
@@ -120,7 +121,16 @@ func parseSchedule(schedule string) time.Duration {
 		return 24 * time.Hour
 	}
 
-	return duration
+	return max(duration, 0)
+}
+
+// ValidSchedule reports whether parseSchedule understands schedule rather than falling back to 24h.
+func ValidSchedule(schedule string) bool {
+	if schedule == "" || strings.EqualFold(schedule, "always") {
+		return true
+	}
+	_, err := time.ParseDuration(schedule)
+	return err == nil
 }
 
 // shouldRefreshCredentials determines if cached credentials should be refreshed
@@ -152,12 +162,15 @@ func (c *credentialsCache) updateCache(username, password, authToken string) {
 	c.cachedAt = time.Now()
 }
 
-// clear forces the next request to fetch credentials again.
-func (c *credentialsCache) clear() {
+// clearIf forces the next request to fetch credentials again, unless another request
+// has already replaced the rejected credentials.
+func (c *credentialsCache) clearIf(rejected credentials) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.cachedAt = time.Time{}
+	if c.username == rejected.Username && c.password == rejected.Password && c.authToken == rejected.AuthToken {
+		c.cachedAt = time.Time{}
+	}
 }
 
 // getCredentials returns cached credentials
