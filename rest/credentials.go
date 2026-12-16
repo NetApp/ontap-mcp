@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,10 +32,14 @@ type scriptResponse struct {
 	AuthToken string `yaml:"authToken,omitempty"`
 }
 
+// ErrCredentials wraps every credentials error. Its text reaches MCP clients, so it never
+// includes script output, file contents or paths; details are logged.
+var ErrCredentials = errors.New("credentials")
+
 // executeCredentialsScript executes the credentials script and returns the parsed response
 func executeCredentialsScript(ctx context.Context, poller *config.Poller) (*scriptResponse, error) {
 	if poller.CredentialsScript.Path == "" {
-		return nil, errors.New("credentials_script path is not configured")
+		return nil, fmt.Errorf("%w: credentials_script path is not configured", ErrCredentials)
 	}
 
 	// Parse timeout (default 10s)
@@ -42,7 +48,10 @@ func executeCredentialsScript(ctx context.Context, poller *config.Poller) (*scri
 		var err error
 		timeout, err = time.ParseDuration(poller.CredentialsScript.Timeout)
 		if err != nil {
-			return nil, fmt.Errorf("invalid credentials_script timeout '%s': %w", poller.CredentialsScript.Timeout, err)
+			return nil, fmt.Errorf("%w: invalid credentials_script timeout %q", ErrCredentials, poller.CredentialsScript.Timeout)
+		}
+		if timeout <= 0 {
+			return nil, fmt.Errorf("%w: credentials_script timeout must be positive, got %q", ErrCredentials, poller.CredentialsScript.Timeout)
 		}
 	}
 
@@ -57,51 +66,71 @@ func executeCredentialsScript(ctx context.Context, poller *config.Poller) (*scri
 
 	//nolint:gosec // G204: Script path and args are from trusted config file
 	cmd := exec.CommandContext(execCtx, poller.CredentialsScript.Path, args...)
+	// A child the script started can keep stdout open after the script ends.
+	cmd.WaitDelay = 200 * time.Millisecond
 
-	// Capture stdout and stderr
-	var stdout, stderr bytes.Buffer
+	// Stderr is discarded: scripts may print secrets there.
+	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
 
-	// Execute the script
 	err := cmd.Run()
+	// The script exited 0; only its child still held stdout.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
 	if err != nil {
-		if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("credentials_script timed out after %v", timeout)
+		switch {
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("%w: script stopped: %w", ErrCredentials, ctx.Err())
+		case execCtx.Err() != nil:
+			return nil, fmt.Errorf("%w: script timed out after %s", ErrCredentials, timeout)
 		}
-		return nil, fmt.Errorf("credentials_script execution failed: %w (stderr: %s)", err, stderr.String())
+		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+			// Only "exit status N" or "signal: ...".
+			return nil, fmt.Errorf("%w: script failed: %w", ErrCredentials, err)
+		}
+		slog.Warn("credentials_script could not start",
+			slog.String("poller", poller.Name),
+			slog.String("path", poller.CredentialsScript.Path),
+			slog.Any("error", err))
+		return nil, fmt.Errorf("%w: script could not start", ErrCredentials)
 	}
 
-	// Parse YAML response from stdout
+	// The YAML error would quote stdout, which holds the password, so it is dropped.
 	var response scriptResponse
-	err = yaml.Unmarshal(stdout.Bytes(), &response)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse credentials_script YAML output: %w", err)
+	if err := yaml.Unmarshal(stdout.Bytes(), &response); err != nil {
+		return nil, fmt.Errorf("%w: script output invalid", ErrCredentials)
 	}
 
-	// Validate required field
 	if response.Password == "" && response.AuthToken == "" {
-		return nil, errors.New("credentials_script must return either 'password' or 'authToken' field")
+		return nil, fmt.Errorf("%w: script returned no password or authToken", ErrCredentials)
 	}
 
 	return &response, nil
 }
 
-// parseSchedule converts schedule string to duration
-// Special value "always" returns 0 duration
-// Default is 24h if not specified or invalid
+// parseSchedule converts a schedule to a duration. "always", zero and negative return 0,
+// as in Harvest; empty or invalid returns 24h.
 func parseSchedule(schedule string) time.Duration {
-	if schedule == "always" || schedule == "" {
+	if strings.EqualFold(schedule, "always") {
 		return 0
 	}
 
 	duration, err := time.ParseDuration(schedule)
 	if err != nil {
-		// Default to 24h if invalid
 		return 24 * time.Hour
 	}
 
-	return duration
+	return max(duration, 0)
+}
+
+// ValidSchedule reports whether parseSchedule understands schedule rather than falling back to 24h.
+func ValidSchedule(schedule string) bool {
+	if schedule == "" || strings.EqualFold(schedule, "always") {
+		return true
+	}
+	_, err := time.ParseDuration(schedule)
+	return err == nil
 }
 
 // shouldRefreshCredentials determines if cached credentials should be refreshed
@@ -133,6 +162,17 @@ func (c *credentialsCache) updateCache(username, password, authToken string) {
 	c.cachedAt = time.Now()
 }
 
+// clearIf forces the next request to fetch credentials again, unless another request
+// has already replaced the rejected credentials.
+func (c *credentialsCache) clearIf(rejected credentials) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.username == rejected.Username && c.password == rejected.Password && c.authToken == rejected.AuthToken {
+		c.cachedAt = time.Time{}
+	}
+}
+
 // getCredentials returns cached credentials
 func (c *credentialsCache) getCredentials() credentials {
 	c.mu.RLock()
@@ -148,26 +188,25 @@ func (c *credentialsCache) getCredentials() credentials {
 // loadCredentialsFile loads credentials from a YAML file
 func loadCredentialsFile(filePath string, pollerName string) (string, string, error) {
 	if filePath == "" {
-		return "", "", errors.New("credentials_file path is empty")
+		return "", "", fmt.Errorf("%w: credentials_file path is empty", ErrCredentials)
 	}
 
-	// Read the file
 	contents, err := os.ReadFile(filePath)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to read credentials_file %s: %w", filePath, err)
+		slog.Warn("credentials_file unreadable", slog.String("poller", pollerName), slog.String("path", filePath), slog.Any("error", err))
+		return "", "", fmt.Errorf("%w: file unreadable", ErrCredentials)
 	}
 
-	// Parse the YAML
+	// The YAML error would quote the file contents, which hold passwords, so it is dropped.
 	var cfg config.ONTAP
-	err = yaml.Unmarshal(contents, &cfg)
-	if err != nil {
-		return "", "", fmt.Errorf("failed to parse credentials_file %s: %w", filePath, err)
+	if err := yaml.Unmarshal(contents, &cfg); err != nil {
+		slog.Warn("credentials_file invalid", slog.String("poller", pollerName), slog.String("path", filePath))
+		return "", "", fmt.Errorf("%w: file invalid", ErrCredentials)
 	}
 
-	// Look for the matching poller
 	poller, ok := cfg.Pollers[pollerName]
 	if !ok || poller == nil {
-		return "", "", fmt.Errorf("poller '%s' not found in credentials_file %s", pollerName, filePath)
+		return "", "", fmt.Errorf("%w: poller %q not found in file", ErrCredentials, pollerName)
 	}
 
 	// Return the credentials

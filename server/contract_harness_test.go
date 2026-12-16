@@ -219,24 +219,61 @@ func newOrderedClusterSession(t *testing.T, toolMode string, order []string, scr
 	t.Helper()
 
 	caps := &captures{values: make(map[string]any)}
-	pool := x509.NewCertPool()
-	pollers := make(map[string]*config.Poller, len(scripts))
+	handlers := make(map[string]http.Handler, len(scripts))
 	for cluster, script := range scripts {
 		fake := &fakeONTAP{t: t, cluster: cluster, captures: caps, script: script}
-		ts := httptest.NewTLSServer(fake)
-		t.Cleanup(ts.Close)
 		t.Cleanup(fake.assertDone)
+		handlers[cluster] = fake
+	}
+	cs, _ := newHandlerSession(t, toolMode, handlers, sessionOptions{order: order})
+	return cs
+}
+
+// sessionOptions customizes newHandlerSession. The zero value gives sorted config order,
+// contract credentials, a discarded log and default App limits.
+type sessionOptions struct {
+	order  []string             // config-file order of the clusters; nil means sorted
+	poller func(*config.Poller) // adjusts each poller after the defaults are set
+	logger *slog.Logger         // nil discards the log
+	app    func(*App)           // adjusts the App before the MCP server is created
+}
+
+// newHandlerSession starts an App with one TLS server per cluster name, each served by its own
+// handler, and returns an MCP client session connected to it in memory together with the App.
+func newHandlerSession(t *testing.T, toolMode string, handlers map[string]http.Handler, o sessionOptions) (*mcp.ClientSession, *App) {
+	t.Helper()
+
+	pool := x509.NewCertPool()
+	pollers := make(map[string]*config.Poller, len(handlers))
+	for cluster, h := range handlers {
+		ts := httptest.NewTLSServer(h)
+		t.Cleanup(ts.Close)
 		pool.AddCert(ts.Certificate())
-		pollers[cluster] = &config.Poller{Name: cluster, Addr: ts.Listener.Addr().String(), Username: contractUser, Password: contractPassword}
+		p := &config.Poller{Name: cluster, Addr: ts.Listener.Addr().String(), Username: contractUser, Password: contractPassword}
+		if o.poller != nil {
+			o.poller(p)
+		}
+		pollers[cluster] = p
+	}
+	order := o.order
+	if order == nil {
+		order = slices.Sorted(maps.Keys(handlers))
+	}
+	logger := o.logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 
 	// The App shares one HTTP client across clusters, so it must trust every fake's certificate.
 	httpClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
 	t.Cleanup(httpClient.CloseIdleConnections)
 
-	app, err := NewApp(&config.ONTAP{Pollers: pollers, PollersOrdered: order}, Options{ToolMode: toolMode, TestHTTPClient: httpClient}, slog.New(slog.DiscardHandler))
+	app, err := NewApp(&config.ONTAP{Pollers: pollers, PollersOrdered: order}, Options{ToolMode: toolMode, TestHTTPClient: httpClient}, logger)
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)
+	}
+	if o.app != nil {
+		o.app(app)
 	}
 
 	ctx := context.Background()
@@ -254,7 +291,7 @@ func newOrderedClusterSession(t *testing.T, toolMode string, order []string, scr
 	}
 	t.Cleanup(func() { _ = cs.Close() })
 
-	return cs
+	return cs, app
 }
 
 // callTool invokes a tool and returns its text output and whether it reported a tool error.

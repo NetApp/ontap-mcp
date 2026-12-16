@@ -23,7 +23,10 @@ Create/update/delete operations remain as dedicated typed tools
 `
 
 const ListClusters = `List all ONTAP clusters registered in the server configuration. Returns cluster names with ONTAP version and model (e.g. cdot, asar2, afx).
-USE THIS FIRST: Always call this before any other tool to discover valid cluster names.`
+USE THIS FIRST: Always call this before any other tool to discover valid cluster names.
+A cluster with an "error" field (e.g. "HTTP 401", "timeout", "unreachable", "TLS: certificate not trusted") is still a valid name but cannot be reached right now; report the reason instead of retrying it in a loop.
+"not checked: deadline reached" means the list reached its time limit before this cluster could be checked; call the tool again to check it.
+Errors are rechecked after 5 minutes.`
 
 const CreateVolume = `Create a volume on a cluster by cluster name. FlexVol is the default: aggregate_name is required on CDOT and must be omitted on AFX. Set style=flexgroup with aggregate_names for a FlexGroup on Unified NAS (AFF/FAS) only. FlexGroup is not supported on classic ASA; AFX omits aggregates; ASA r2 does not use create_volume (provision a storage unit instead).`
 const UpdateVolume = `Update volume name, size, state, nfs export policy or tiering.policy of a volume on a cluster by cluster name.`

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"log/slog"
 	"strings"
 	"testing"
@@ -158,6 +159,33 @@ func TestNewApp_TLSValidation(t *testing.T) {
 			}
 			if app.keyFile != tt.wantKey {
 				t.Fatalf("KeyFile = %q, want %q", app.keyFile, tt.wantKey)
+			}
+		})
+	}
+}
+
+func TestNewApp_InvalidScheduleWarning(t *testing.T) {
+	tests := []struct {
+		schedule string
+		wantWarn bool
+	}{
+		{"bogus", true},
+		{"Always", false},
+		{"3h", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		t.Run("schedule="+tt.schedule, func(t *testing.T) {
+			var logs bytes.Buffer
+			cfg := &config.ONTAP{Pollers: map[string]*config.Poller{"c1": {
+				CredentialsScript: config.CredentialsScript{Path: "/creds.sh", Schedule: tt.schedule},
+			}}}
+			_, err := NewApp(cfg, Options{}, slog.New(slog.NewTextHandler(&logs, nil)))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := strings.Contains(logs.String(), "invalid credentials_script schedule"); got != tt.wantWarn {
+				t.Fatalf("warning logged = %v, want %v; logs: %s", got, tt.wantWarn, logs.String())
 			}
 		})
 	}

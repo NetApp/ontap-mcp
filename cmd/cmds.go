@@ -32,13 +32,15 @@ type CLI struct {
 }
 
 type StartCmd struct {
-	Host           string        `default:"localhost" help:"Listening address"`
-	Port           int           `default:"8080" help:"Listening port" env:"ONTAP_MCP_PORT"`
-	InspectTraffic bool          `default:"false" help:"Inspect MCP HTTP traffic"`
-	ReadOnly       bool          `default:"false" help:"Run MCP in read-only mode. This disables all tool calls that modify ONTAP state."`
-	Stateless      bool          `default:"true" help:"Keep no per-client MCP sessions (default). Pass --stateless=false for stateful sessions. Also required behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
-	JSONResponse   bool          `default:"false" help:"Respond with application/json instead of text/event-stream. Required when deploying behind proxies or gateways that do not relay SSE/chunked responses, e.g. on-premises data gateways."`
-	SessionTimeout time.Duration `default:"24h" help:"With --stateless=false, close MCP sessions that receive no requests for this long. 0 disables the timeout. Has no effect in the default stateless mode."`
+	Host            string        `default:"localhost" help:"Listening address"`
+	Port            int           `default:"8080" help:"Listening port" env:"ONTAP_MCP_PORT"`
+	InspectTraffic  bool          `default:"false" help:"Inspect MCP HTTP traffic"`
+	ReadOnly        bool          `default:"false" help:"Run MCP in read-only mode. This disables all tool calls that modify ONTAP state."`
+	Stateless       bool          `default:"true" help:"Keep no per-client MCP sessions (default). Pass --stateless=false for stateful sessions. Also required behind proxies or gateways that don't preserve session headers, e.g. on-premises data gateways."`
+	JSONResponse    bool          `default:"false" help:"Respond with application/json instead of text/event-stream. Required when deploying behind proxies or gateways that do not relay SSE/chunked responses, e.g. on-premises data gateways."`
+	SessionTimeout  time.Duration `default:"24h" help:"With --stateless=false, close MCP sessions that receive no requests for this long. 0 disables the timeout. Has no effect in the default stateless mode."`
+	ListDeadline    time.Duration `default:"20s" help:"Time limit for list_registered_clusters."`
+	ListConcurrency int           `default:"50" help:"Clusters list_registered_clusters checks at once. Each check can run a credentials script, so lower it if those scripts call a rate-limited service."`
 }
 
 // Validate is called by kong after parsing.
@@ -46,19 +48,27 @@ func (a *StartCmd) Validate() error {
 	if a.SessionTimeout < 0 {
 		return fmt.Errorf("--session-timeout must be 0 (disabled) or positive, got %s", a.SessionTimeout)
 	}
+	if a.ListDeadline <= 0 {
+		return fmt.Errorf("--list-deadline must be positive, got %s", a.ListDeadline)
+	}
+	if a.ListConcurrency <= 0 {
+		return fmt.Errorf("--list-concurrency must be positive, got %d", a.ListConcurrency)
+	}
 	return nil
 }
 
 func (a *StartCmd) serverOptions(toolMode string) server.Options {
 	return server.Options{
-		Host:           a.Host,
-		Port:           a.Port,
-		InspectTraffic: a.InspectTraffic,
-		ReadOnly:       a.ReadOnly,
-		Stateless:      a.Stateless,
-		JSONResponse:   a.JSONResponse,
-		SessionTimeout: a.SessionTimeout,
-		ToolMode:       toolMode,
+		Host:            a.Host,
+		Port:            a.Port,
+		InspectTraffic:  a.InspectTraffic,
+		ReadOnly:        a.ReadOnly,
+		Stateless:       a.Stateless,
+		JSONResponse:    a.JSONResponse,
+		SessionTimeout:  a.SessionTimeout,
+		ToolMode:        toolMode,
+		ListDeadline:    a.ListDeadline,
+		ListConcurrency: a.ListConcurrency,
 	}
 }
 
@@ -134,5 +144,8 @@ func setupLogger() *slog.Logger {
 		},
 	})
 
-	return slog.New(handler)
+	l := slog.New(handler)
+	// Make LOG_LEVEL apply to slog's top-level functions too.
+	slog.SetDefault(l)
+	return l
 }

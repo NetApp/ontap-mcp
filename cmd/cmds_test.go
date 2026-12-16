@@ -63,3 +63,34 @@ func TestStartCmdSessionTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestStartCmdListOptions(t *testing.T) {
+	tests := []struct {
+		name            string
+		args            []string
+		wantDeadline    time.Duration
+		wantConcurrency int
+		wantErr         string
+	}{
+		{name: "defaults", args: []string{"start"}, wantDeadline: 20 * time.Second, wantConcurrency: 50},
+		{name: "flags override defaults", args: []string{"start", "--list-deadline", "45s", "--list-concurrency", "1"}, wantDeadline: 45 * time.Second, wantConcurrency: 1},
+		{name: "zero deadline is rejected", args: []string{"start", "--list-deadline", "0"}, wantErr: "--list-deadline"},
+		{name: "zero concurrency is rejected", args: []string{"start", "--list-concurrency", "0"}, wantErr: "--list-concurrency"},
+		{name: "negative deadline is rejected", args: []string{"start", "--list-deadline=-1s"}, wantErr: "--list-deadline"},
+		{name: "negative concurrency is rejected", args: []string{"start", "--list-concurrency=-1"}, wantErr: "--list-concurrency"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli, err := parseStart(t, tt.args)
+			if tt.wantErr != "" {
+				assert.NotNil(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			assert.Nil(t, err)
+			opts := cli.Start.serverOptions(cli.ToolMode)
+			assert.Equal(t, opts.ListDeadline, tt.wantDeadline)
+			assert.Equal(t, opts.ListConcurrency, tt.wantConcurrency)
+		})
+	}
+}

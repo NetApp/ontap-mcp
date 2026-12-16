@@ -83,6 +83,8 @@ Below is a table describing the configuration options:
 | `username`           |                   | The username for authentication.                                                                                                                                                                                | -       |
 | `password`           |                   | The password for authentication. Not recommended for production use. Use `credentials_script` or `credentials_file` instead. See [authentication](#authentication) for details                                  | -       |
 | `use_insecure_tls`   | optional, bool    | Set to `true` to allow insecure TLS connections (e.g., self-signed certificates). Not recommended for production use. When set in the `Defaults` section, an individual poller may override it back to `false`. | false   |
+| `disabled`           | optional, bool    | Set to `true` to skip this poller, the same as in Harvest. In a config shared with Harvest, this also stops Harvest from polling the cluster.                                                                   | false   |
+| `client_timeout`     | optional, string  | Maximum time for one HTTP request to the cluster, as a duration (`30s`, `1m`) or a number of seconds (`30`). Invalid, zero or negative values log a warning at startup and use the default.                    | 2m      |
 | `credentials_file`   | optional, string  | Path to a yaml file that contains cluster credentials. The file should have the same shape as ontap.yaml. Path can be relative to ontap.yaml or absolute.                                                       |         |
 | `credentials_script` | optional, section | Section that defines how ONTAP-MCP should fetch credentials via external script. See [here](#credentials-script) for details. 	                                                                                 |         |
  
@@ -239,7 +241,14 @@ ONTAP-MCP will include the `authToken` in the HTTP request's authorization heade
    ```
 When using `authToken`, the `username` and `password` fields are ignored if they are present in the script's output.
 
-If the script doesn't finish within the specified `timeout`, ONTAP-MCP will terminate the script and any spawned processes.
+If the script doesn't finish within the specified `timeout`, ONTAP-MCP kills the script. Processes the script started are not killed; once the script exits or is killed, ONTAP-MCP stops waiting for their output after 200 ms.
+
+Scripts can run in parallel, so they must be safe to run concurrently: `list_registered_clusters` checks up to 50 clusters at once, and tool calls run scripts independently.
+If your script calls a rate-limited service, lower `--list-concurrency` (see [Configuration](install.md#configuration)) or set a longer `schedule` so cached credentials are reused.
+
+If ONTAP rejects cached credentials (HTTP 401), for example after a password rotation, ONTAP-MCP runs the script again and retries the request once, but only if the script returns different credentials.
+Credentials the script has just returned are not retried, and neither are rejected credentials; resending them would count as another failed login.
+If your script returns tokens that expire sooner than `schedule`, set `schedule` to the token lifetime to avoid that extra round trip.
 
 Credential scripts are defined under the `credentials_script` section within `Pollers` in your `ontap.yaml`.
 Below are the options for the `credentials_script` section:
@@ -247,8 +256,8 @@ Below are the options for the `credentials_script` section:
 | parameter | type                    | description                                                                                                                                                                  | default |
 |-----------|-------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
 | path      | string                  | Absolute path to the script that takes two arguments: `addr` and `username`, in that order.                                                                                  |         |
-| schedule  | go duration or `always` | Schedule for calling the authentication script. If set to `always`, the script is called every time a password is requested; otherwise, the previously cached value is used. | 24h     |
-| timeout   | go duration             | Maximum time ONTAP-MCP will wait for the script to finish before terminating it and its descendants.                                                                         | 10s     |
+| schedule  | go duration or `always` | Schedule for calling the authentication script. If set to `always`, the script is called every time a password is requested; otherwise, the previously cached value is used. `always` ignores case; zero or negative durations behave like `always`. Invalid values use `24h` and log a warning at startup. | 24h     |
+| timeout   | go duration             | Maximum time ONTAP-MCP will wait for the script to finish before killing it. Processes the script started are not killed.                                                    | 10s     |
 
 ### Example
 

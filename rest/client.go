@@ -10,13 +10,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netapp/ontap-mcp/version"
@@ -30,8 +33,10 @@ type Client struct {
 	poller          *config.Poller
 	httpClient      *http.Client
 	credCache       credentialsCache
-	remote          ontap.Remote
 	initOnce        sync.Once
+	tagEnabled      bool
+	tagDue          atomic.Bool
+	remote          atomic.Pointer[ontap.Remote]
 	jobPollInterval time.Duration
 }
 
@@ -139,10 +144,9 @@ func (c *Client) checkStatus(statusCode int) error {
 func ontapValidator(response *http.Response) error {
 	if response.StatusCode >= http.StatusBadRequest {
 		var ontapErr ontap.ClusterError
-		err := requests.ToJSON(&ontapErr)(response)
-		if err != nil {
-			return err
-		}
+		// Error bodies are often empty or HTML (e.g. on 401), so a decode failure
+		// must not hide the status code.
+		_ = requests.ToJSON(&ontapErr)(response)
 		ontapErr.StatusCode = response.StatusCode
 		return ontapErr
 	}
@@ -150,27 +154,32 @@ func ontapValidator(response *http.Response) error {
 }
 
 func (c *Client) newClient() *http.Client {
+	// Bound connect and handshake: client_timeout also covers long paginated reads.
 	transport := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: c.poller.InsecureTLS(), //nolint:gosec
 		},
 	}
-	aClient := &http.Client{
-		Transport: transport,
-		Timeout:   2 * time.Minute,
-	}
 
-	return aClient
+	return &http.Client{
+		Transport: transport,
+		Timeout:   c.poller.Timeout(),
+	}
 }
 
 func New(p *config.Poller) *Client {
 	return &Client{
 		poller:     p,
 		httpClient: nil,
+		tagEnabled: true,
 	}
 }
 
-// NewWithClient creates a new Client with a custom HTTP client for testing
+// NewWithClient creates a new Client with a custom HTTP client for testing.
+// It never sends the ONTAP-MCP version tag.
 func NewWithClient(p *config.Poller, aClient *http.Client) *Client {
 	return &Client{
 		poller:     p,
@@ -178,31 +187,22 @@ func NewWithClient(p *config.Poller, aClient *http.Client) *Client {
 	}
 }
 
-// getHTTPClient returns the custom client if set, otherwise creates a new default client
+// getHTTPClient returns the custom client if set, otherwise creates the default client once.
+// It makes no network calls.
 func (c *Client) getHTTPClient() *http.Client {
-
-	var wasInitialized bool
-
 	c.initOnce.Do(func() {
 		if c.httpClient == nil {
 			c.httpClient = c.newClient()
-			wasInitialized = true
 		}
 	})
-
-	// If we just initialized the client, fetch cluster info and send MCP version
-	if wasInitialized {
-		remote, err := c.GetClusterInfo(context.Background())
-		if err == nil {
-			c.remote = remote
-			err = c.sendMcpVersion()
-			if err != nil {
-				slog.Error("failed to send mcp version", slog.Any("error", err))
-			}
-		}
-	}
-
 	return c.httpClient
+}
+
+// RequestTag marks the ONTAP-MCP version tag as due; the next request on this client sends it.
+func (c *Client) RequestTag() {
+	if c.tagEnabled {
+		c.tagDue.Store(true)
+	}
 }
 
 func (c *Client) GetClusterInfo(ctx context.Context) (ontap.Remote, error) {
@@ -211,7 +211,8 @@ func (c *Client) GetClusterInfo(ctx context.Context) (ontap.Remote, error) {
 	builder := c.baseRequestBuilder("/api/cluster?fields=*", nil, nil).
 		ToJSON(&cluster)
 
-	err := c.buildAndExecuteRequest(ctx, builder)
+	// Tag after storing the remote, so the tag doesn't fetch it again.
+	err := c.execute(ctx, builder)
 	if err != nil {
 		return ontap.Remote{}, err
 	}
@@ -233,7 +234,28 @@ func (c *Client) GetClusterInfo(ctx context.Context) (ontap.Remote, error) {
 		r.Model = ontap.AFX
 	}
 
+	c.remote.Store(&r)
+	c.sendDueTag(ctx)
+
 	return r, nil
+}
+
+// sendDueTag sends the version tag if RequestTag marked it due; failures are only logged.
+func (c *Client) sendDueTag(ctx context.Context) {
+	if !c.tagDue.Swap(false) {
+		return
+	}
+	remote := c.remote.Load()
+	if remote == nil {
+		r, err := c.GetClusterInfo(ctx)
+		if err != nil {
+			return
+		}
+		remote = &r
+	}
+	if err := c.sendMcpVersion(ctx, *remote); err != nil {
+		slog.Debug("failed to send mcp version", slog.String("cluster", c.poller.Name), slog.Any("error", err))
+	}
 }
 
 // baseRequestBuilder creates a request builder with common configuration:
@@ -268,23 +290,66 @@ func (c *Client) baseRequestBuilder(endpoint string, statusCode *int, responseHe
 // 2. Building a request with authentication
 // 3. Executing the request
 func (c *Client) buildAndExecuteRequest(ctx context.Context, builder *requests.Builder) error {
-	creds, err := c.getAuth(ctx)
+	err := c.execute(ctx, builder)
+
+	// Tag only if ONTAP answered and the login worked; ASUP counts error responses too.
+	var ce ontap.ClusterError
+	if err == nil || (errors.As(err, &ce) && ce.StatusCode != http.StatusUnauthorized) {
+		c.sendDueTag(ctx)
+	}
+
+	return err
+}
+
+// execute authenticates and sends the request, without sending the version tag.
+func (c *Client) execute(ctx context.Context, builder *requests.Builder) error {
+	creds, cached, err := c.getAuth(ctx)
 	if err != nil {
 		return err
 	}
 
-	if creds.AuthToken != "" {
-		builder = builder.Bearer(creds.AuthToken)
-	} else {
-		builder = builder.BasicAuth(creds.Username, creds.Password)
+	err = fetch(ctx, builder, creds)
+	if !isUnauthorized(err) || c.poller.CredentialsScript.Path == "" {
+		return err
 	}
+	c.credCache.clearIf(creds)
 
-	return builder.Fetch(ctx)
+	// Retry once, only when cached credentials were rejected and newer ones exist: resending
+	// rejected or just-fetched credentials is another failed login and can lock the account.
+	if !cached {
+		return err
+	}
+	fresh, _, ferr := c.getAuth(ctx) // reuses credentials another request already refreshed
+	if ferr != nil {
+		return ferr
+	}
+	if fresh == creds {
+		c.credCache.clearIf(creds)
+		return err
+	}
+	err = fetch(ctx, builder, fresh)
+	if isUnauthorized(err) {
+		c.credCache.clearIf(fresh)
+	}
+	return err
 }
 
-// getAuth returns the appropriate authentication credentials
+func fetch(ctx context.Context, builder *requests.Builder, creds credentials) error {
+	if creds.AuthToken != "" {
+		return builder.Bearer(creds.AuthToken).Fetch(ctx)
+	}
+	return builder.BasicAuth(creds.Username, creds.Password).Fetch(ctx)
+}
+
+func isUnauthorized(err error) bool {
+	var ce ontap.ClusterError
+	return errors.As(err, &ce) && ce.StatusCode == http.StatusUnauthorized
+}
+
+// getAuth returns the appropriate authentication credentials and whether they came
+// from the script cache.
 // Priority: credentials_script > credentials_file > inline config
-func (c *Client) getAuth(ctx context.Context) (credentials, error) {
+func (c *Client) getAuth(ctx context.Context) (credentials, bool, error) {
 	// If credentials_script is configured, use it
 	if c.poller.CredentialsScript.Path != "" {
 		return c.getScriptCredentials(ctx)
@@ -292,7 +357,8 @@ func (c *Client) getAuth(ctx context.Context) (credentials, error) {
 
 	// If credentials_file is configured, use it
 	if c.poller.CredentialsFile != "" {
-		return c.getFileCredentials()
+		creds, err := c.getFileCredentials()
+		return creds, false, err
 	}
 
 	// Use inline config credentials
@@ -300,7 +366,7 @@ func (c *Client) getAuth(ctx context.Context) (credentials, error) {
 		Username:  c.poller.Username,
 		Password:  c.poller.Password,
 		AuthToken: "",
-	}, nil
+	}, false, nil
 }
 
 // getFileCredentials fetches credentials from the configured file
@@ -322,19 +388,20 @@ func (c *Client) getFileCredentials() (credentials, error) {
 	}, nil
 }
 
-// getScriptCredentials fetches credentials from the configured script
-func (c *Client) getScriptCredentials(ctx context.Context) (credentials, error) {
+// getScriptCredentials fetches credentials from the configured script. The bool reports
+// whether they came from the cache.
+func (c *Client) getScriptCredentials(ctx context.Context) (credentials, bool, error) {
 	schedule := parseSchedule(c.poller.CredentialsScript.Schedule)
 
 	// Check if we need to refresh credentials
 	if !c.credCache.shouldRefreshCredentials(schedule) {
-		return c.credCache.getCredentials(), nil
+		return c.credCache.getCredentials(), true, nil
 	}
 
 	// Execute the script to get new credentials
 	response, err := executeCredentialsScript(ctx, c.poller)
 	if err != nil {
-		return credentials{}, err
+		return credentials{}, false, err
 	}
 
 	// Determine username: use script response if provided, otherwise use config
@@ -350,19 +417,18 @@ func (c *Client) getScriptCredentials(ctx context.Context) (credentials, error) 
 		Username:  username,
 		Password:  response.Password,
 		AuthToken: response.AuthToken,
-	}, nil
+	}, false, nil
 }
 
-func (c *Client) sendMcpVersion() error {
-	if !c.remote.HasREST {
-		return nil
-	}
+// supportsMcpTag reports whether v is ONTAP 9.11.1 or later.
+func supportsMcpTag(v ontap.Version) bool {
+	return slices.Compare([]int{v.Generation, v.Major, v.Minor}, []int{9, 11, 1}) >= 0
+}
 
-	// If the cluster is running ONTAP 9.11.1 or later,
-	// send an ontapmcpTag to the cluster to indicate that the ONTAP MCP is running.
-	// Otherwise, do nothing
-
-	if c.remote.Version.Generation < 9 || c.remote.Version.Major < 11 || c.remote.Version.Minor < 1 {
+// sendMcpVersion sends an ontapMcpTag to clusters running ONTAP 9.11.1 or later
+// to indicate that ONTAP-MCP is running.
+func (c *Client) sendMcpVersion(ctx context.Context, remote ontap.Remote) error {
+	if !remote.HasREST || !supportsMcpTag(remote.Version) {
 		return nil
 	}
 
@@ -375,15 +441,8 @@ func (c *Client) sendMcpVersion() error {
 
 	u := `/api/cluster?ignore_unknown_fields=true&fields=` + "ontapMcpTag," + strings.Join(fields, ",")
 
-	var statusCode int
-	builder := c.baseRequestBuilder(u, &statusCode, nil)
-	err := c.buildAndExecuteRequest(context.Background(), builder)
-
-	if err != nil {
-		return err
-	}
-
-	return nil
+	builder := c.baseRequestBuilder(u, nil, nil)
+	return c.buildAndExecuteRequest(ctx, builder)
 }
 
 func sha1Sum(s string) string {
