@@ -824,10 +824,9 @@
 <span class="w">  </span>-p<span class="w"> </span><span class="m">8083</span>:8083<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-v<span class="w"> </span>/path/to/your/ontap.yaml:/opt/mcp/ontap.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>ghcr.io/netapp/ontap-mcp:latest<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>start<span class="w"> </span>--port<span class="w"> </span><span class="m">8083</span><span class="w"> </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--stateless
+<span class="w">  </span>start<span class="w"> </span>--port<span class="w"> </span><span class="m">8083</span><span class="w"> </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0
 </code></pre></div>
 <p>If you only want to bind to localhost, omit the <code>--host</code> option.</p>
-<p><code>--stateless</code> keeps no per-client MCP sessions and is recommended. ONTAP MCP uses no session-only MCP features, so stateless mode loses nothing, and clients that never end their sessions cannot grow server memory. Omit it only if you need stateful sessions; idle sessions are then closed after <code>--session-timeout</code> (default 24h).</p>
 <p>See <a href="#configuration-file">Configuration File</a> below for details on preparing <code>ontap.yaml</code>.</p>
 <p>Then configure your mcp.json:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
@@ -883,7 +882,7 @@ By default, it looks for <code>ontap.yaml</code> in its working directory (<code
 <span class="w">  </span>-p<span class="w"> </span><span class="m">8083</span>:8083<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-v<span class="w"> </span>/path/to/your/ontap.yaml:/opt/mcp/ontap.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>ghcr.io/netapp/ontap-mcp:latest<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>start<span class="w"> </span>--port<span class="w"> </span><span class="m">8083</span><span class="w"> </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--stateless
+<span class="w">  </span>start<span class="w"> </span>--port<span class="w"> </span><span class="m">8083</span><span class="w"> </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0
 </code></pre></div>
 <h2 id="logs">Logs<a class="headerlink" href="#logs" title="Permanent link">&para;</a></h2>
 <p>To view the MCP server logs:</p>
@@ -909,7 +908,7 @@ By default, it looks for <code>ontap.yaml</code> in its working directory (<code
 </tr>
 <tr>
 <td><code>--stateless</code></td>
-<td>Keep no per-client MCP sessions (recommended). Also required behind proxies or gateways that do not preserve session headers, e.g. on-premises data gateways. GET and DELETE requests return <code>405 Method Not Allowed</code> in this mode.</td>
+<td>Keep no per-client MCP sessions (default). Set <code>--stateless=false</code> only if your MCP client needs sessions; don't use it behind proxies or gateways that drop session headers.</td>
 </tr>
 <tr>
 <td><code>--json-response</code></td>
@@ -917,7 +916,7 @@ By default, it looks for <code>ontap.yaml</code> in its working directory (<code
 </tr>
 <tr>
 <td><code>--session-timeout</code></td>
-<td>In stateful mode, close MCP sessions that receive no requests for this duration (default <code>24h</code>, <code>0</code> disables, negative values are rejected). Ignored with <code>--stateless</code>.</td>
+<td>With <code>--stateless=false</code>, close sessions that have been idle this long (default <code>24h</code>, <code>0</code> never closes them).</td>
 </tr>
 <tr>
 <td><code>--inspect-traffic</code></td>

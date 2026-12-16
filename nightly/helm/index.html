@@ -855,17 +855,12 @@ mounted at <code>/opt/mcp/ontap.yaml</code>.</p>
    triggers an automatic rollout, via a checksum pod annotation.</p>
 <p>If none of these are set, the server still starts with no configured clusters.</p>
 <h3 id="server-flags">Server flags<a class="headerlink" href="#server-flags" title="Permanent link">&para;</a></h3>
-<p>Pass extra server flags through <code>extraArgs</code>. <code>--stateless</code> is recommended for
-every install: it keeps no per-client MCP sessions, so clients that never end
-their sessions cannot grow server memory.</p>
-<p>Each <code>extraArgs</code> item is passed as one argument, so write a flag with a value
-as <code>--flag=value</code>:</p>
+<p>Pass extra server flags through <code>extraArgs</code>. Each item is passed as one
+argument, so write a flag with a value as <code>--flag=value</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">extraArgs</span><span class="p">:</span>
-<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--stateless</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--read-only</span>
 </code></pre></div>
-<p>Without <code>--stateless</code>, idle sessions are closed after <code>--session-timeout</code>
-(default <code>24h</code>, e.g. <code>--session-timeout=1h</code>). See the
-<a href="../install/#configuration">flag table</a> for every flag.</p>
+<p>See the <a href="../install/#configuration">flag table</a> for every flag.</p>
 <h2 id="exposing-the-service">Exposing the service<a class="headerlink" href="#exposing-the-service" title="Permanent link">&para;</a></h2>
 <p>By default the chart only creates a <code>ClusterIP</code> <code>Service</code>. Three exposure modes
 are available, all disabled by default:</p>
@@ -879,9 +874,8 @@ are available, all disabled by default:</p>
   attach to a shared per-app listener instead of directly to a <code>Gateway</code>.</li>
 </ul>
 <h2 id="multiple-replicas">Multiple replicas<a class="headerlink" href="#multiple-replicas" title="Permanent link">&para;</a></h2>
-<p>With <code>replicaCount</code> above <code>1</code>, <code>--stateless</code> is required (see
-<a href="#server-flags">Server flags</a>), and your <code>Service</code> or <code>Ingress</code> must not rely on
-sticky sessions.</p>
+<p>Multiple replicas work out of the box, because the server keeps no sessions.
+If you set <code>--stateless=false</code>, keep <code>replicaCount: 1</code>.</p>
 <h2 id="upgrade">Upgrade<a class="headerlink" href="#upgrade" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>my-release<span class="w"> </span>./charts/ontap-mcp
 </code></pre></div>
