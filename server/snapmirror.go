@@ -2,40 +2,119 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/netapp/ontap-mcp/rest"
+	"slices"
+	"sort"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/netapp/ontap-mcp/ontap"
+	"github.com/netapp/ontap-mcp/rest"
 	"github.com/netapp/ontap-mcp/tool"
 )
 
 func (a *App) CreateSnapMirror(ctx context.Context, _ *mcp.CallToolRequest, parameters tool.SnapMirrorCreate) (*mcp.CallToolResult, any, error) {
-	if !a.locks.TryLock(parameters.Cluster) {
-		return errorResult(fmt.Errorf("another write operation is in progress on cluster %s, please try again", parameters.Cluster)), nil, nil
-	}
-	defer a.locks.Unlock(parameters.Cluster)
-
 	rel, err := newCreateSnapMirror(parameters)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	client, err := a.getClient(parameters.Cluster)
+	destinationCluster := strings.TrimSpace(parameters.DestinationCluster)
+	destinationCanonical, ok := a.resolveCluster(destinationCluster)
+	if !ok {
+		err := fmt.Errorf("destination cluster %s not found", destinationCluster)
+		return errorResult(err), nil, err
+	}
+	sourceCluster := strings.TrimSpace(parameters.SourceCluster)
+	if sourceCluster == "" {
+		sourceCluster = destinationCluster
+	}
+	sourceCanonical, ok := a.resolveCluster(sourceCluster)
+	if !ok {
+		err := fmt.Errorf("source cluster %s not found", sourceCluster)
+		return errorResult(err), nil, err
+	}
+
+	unlock, busy := a.lockReplicationClusters(sourceCanonical, destinationCanonical)
+	if busy != nil {
+		return errorResult(busy), nil, nil
+	}
+	defer unlock()
+
+	sourceClient, err := a.getClient(sourceCanonical)
 	if err != nil {
 		return errorResult(err), nil, err
 	}
+	destinationClient, err := a.getClient(destinationCanonical)
+	if err != nil {
+		return errorResult(err), nil, err
+	}
+	preflightParams := tool.ValidateReplicationParams{
+		SourceCluster:      sourceCanonical,
+		DestinationCluster: destinationCanonical,
+		SourcePath:         parameters.SourcePath,
+		DestinationPath:    parameters.DestinationPath,
+		PolicyName:         parameters.PolicyName,
+	}
+	preflightArgs, err := newValidateReplication(preflightParams)
+	if err != nil {
+		return errorResult(err), nil, err
+	}
+	// Without source_cluster_name the source is assumed to be local. A source SVM found only
+	// through the destination SVM's peer is looked up the same way validate_replication does.
+	if strings.TrimSpace(parameters.SourceCluster) == "" {
+		lookup, err := a.lookUpOmittedSource(ctx, destinationClient, destinationCanonical, preflightArgs)
+		if err != nil {
+			return errorResult(err), nil, err
+		}
+		if lookup.registered != "" {
+			if !a.locks.TryRLock(lookup.registered) {
+				return errorResult(fmt.Errorf("another write operation is in progress on source cluster %s, please try again", lookup.registered)), nil, nil
+			}
+			defer a.locks.RUnlock(lookup.registered)
+			sourceCanonical = lookup.registered
+			if sourceClient, err = a.getClient(sourceCanonical); err != nil {
+				return errorResult(err), nil, err
+			}
+		}
+		if preflightArgs, err = withSourceLookup(preflightArgs, lookup, preflightParams); err != nil {
+			return errorResult(err), nil, err
+		}
+	}
+	sourceSVM := preflightArgs.sourceSVM
+	preflight := a.checkReplication(ctx, preflightArgs, sourceCanonical, destinationCanonical, sourceClient, destinationClient)
+	if !preflight.response.CanReplicate {
+		return preflightFailedResult(preflight.response), nil, nil
+	}
+	rel.Source.Path = preflightArgs.sourcePath
+	rel.Destination.Path = preflightArgs.destinationPath
+	if preflight.existing != nil {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: "A matching SnapMirror relationship already exists, so no new relationship was created; " + existingRelationshipStatus(*preflight.existing)},
+			},
+		}, preflight.response, nil
+	}
+	if sourceCanonical != destinationCanonical {
+		rel.Source.Cluster = ontap.NameAndUUID{Name: preflight.sourceClusterName}
+	}
 
-	if err := client.CreateSnapMirror(ctx, rel); err != nil {
+	if err := destinationClient.CreateSnapMirror(ctx, rel); err != nil {
 		return errorResult(err), nil, err
 	}
 
+	text := "SnapMirror relationship created successfully"
+	if preflightArgs.unregisteredSourceCluster != "" {
+		text += fmt.Sprintf(". The source SVM %s is on cluster %s, which is not registered, so only destination-side checks ran before the create",
+			sourceSVM, preflightArgs.unregisteredSourceCluster)
+	}
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{
-			&mcp.TextContent{Text: "SnapMirror relationship created successfully"},
+			&mcp.TextContent{Text: text},
 		},
-	}, nil, nil
+	}, preflight.response, nil
 }
 
 func (a *App) UpdateSnapMirror(ctx context.Context, _ *mcp.CallToolRequest, parameters tool.SnapMirror) (*mcp.CallToolResult, any, error) {
@@ -291,21 +370,78 @@ func (a *App) ResyncSnapMirror(ctx context.Context, _ *mcp.CallToolRequest, para
 	return a.updateSnapMirror(ctx, client, parameters.DestinationPath, rel, "SnapMirror relationship resynced successfully")
 }
 
+// lockReplicationClusters takes a read lock on the source, so it is not changed during the
+// preflight, and the write lock on the destination. Locks are taken in sorted cluster order, like
+// ValidateReplication, so two creates in opposite directions cannot each hold the lock the other
+// needs; neither waits, and a busy cluster returns an error that names it.
+func (a *App) lockReplicationClusters(source, destination string) (func(), error) {
+	type clusterLock struct {
+		cluster, role string
+		write         bool
+	}
+	locks := []clusterLock{{cluster: destination, role: "destination", write: true}}
+	if source != destination {
+		locks = append(locks, clusterLock{cluster: source, role: "source"})
+	}
+	sort.Slice(locks, func(i, j int) bool { return locks[i].cluster < locks[j].cluster })
+
+	var held []clusterLock
+	unlock := func() {
+		for _, l := range slices.Backward(held) {
+			if l.write {
+				a.locks.Unlock(l.cluster)
+			} else {
+				a.locks.RUnlock(l.cluster)
+			}
+		}
+	}
+	for _, l := range locks {
+		var ok bool
+		if l.write {
+			ok = a.locks.TryLock(l.cluster)
+		} else {
+			ok = a.locks.TryRLock(l.cluster)
+		}
+		if !ok {
+			unlock()
+			return nil, fmt.Errorf("another write operation is in progress on %s cluster %s, please try again", l.role, l.cluster)
+		}
+		held = append(held, l)
+	}
+	return unlock, nil
+}
+
+// preflightFailedResult reports a failed preflight. go-sdk drops structured output from error
+// results, so the checks are included in the text as JSON.
+func preflightFailedResult(response ValidateReplicationResponse) *mcp.CallToolResult {
+	text := "SnapMirror preflight failed: " + response.Message
+	if result, err := json.Marshal(response); err == nil {
+		text += "\nPreflight result: " + string(result)
+	}
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+		IsError: true,
+	}
+}
+
 func newCreateSnapMirror(in tool.SnapMirrorCreate) (ontap.SnapMirrorRelationship, error) {
-	if in.SourcePath == "" {
+	sourcePath := strings.TrimSpace(in.SourcePath)
+	destinationPath := strings.TrimSpace(in.DestinationPath)
+	policyName := strings.TrimSpace(in.PolicyName)
+	if sourcePath == "" {
 		return ontap.SnapMirrorRelationship{}, errors.New("source.path is required")
 	}
-	if in.DestinationPath == "" {
+	if destinationPath == "" {
 		return ontap.SnapMirrorRelationship{}, errors.New("destination.path is required")
 	}
-	if in.PolicyName == "" {
+	if policyName == "" {
 		return ontap.SnapMirrorRelationship{}, errors.New("policy_name is required")
 	}
 
 	return ontap.SnapMirrorRelationship{
-		Source:      ontap.SnapMirrorEndpoint{Path: in.SourcePath},
-		Destination: ontap.SnapMirrorEndpoint{Path: in.DestinationPath},
-		Policy:      ontap.NameAndUUID{Name: in.PolicyName},
+		Source:      ontap.SnapMirrorEndpoint{Path: sourcePath},
+		Destination: ontap.SnapMirrorEndpoint{Path: destinationPath},
+		Policy:      ontap.NameAndUUID{Name: policyName},
 	}, nil
 }
 

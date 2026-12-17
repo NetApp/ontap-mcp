@@ -4,7 +4,8 @@ const Instructions = `You are a NetApp storage infrastructure expert specializin
 
 WORKFLOW — ALWAYS START HERE:
 1. Call list_registered_clusters to get cluster names AND their ONTAP versions.
-2. Use the cluster_name in all subsequent tool calls.
+2. Use the cluster_name in all subsequent tool calls. Tools that act on two clusters, such as create_snapmirror,
+   validate_replication and the cluster and SVM peer tools, take source_cluster_name and destination_cluster_name instead.
 3. When calling describe_ontap_endpoint, compare each field/filter "since" value against the
    cluster's ontap_version — omit any field or filter introduced in a newer ONTAP version.
 
@@ -62,10 +63,11 @@ Units:
 - Adaptive: expected_iops and peak_iops are in IOPS/TB. absolute_min_iops is in IOPS.
 - Fixed: *_iops fields are in IOPS; *_mbps fields are in MB/s.`
 
-const ValidateReplication = `Validate whether two registered ONTAP clusters satisfy the prerequisites for asynchronous volume SnapMirror (XDP) replication.
-This is a read-only diagnostic tool and makes only GET requests. It never creates or modifies LIFs, cluster peers, SVM peers, or SnapMirror relationships.
-source_cluster_name and destination_cluster_name are required. source_svm and destination_svm are optional, but must be supplied together. When SVMs are supplied, they are used only to validate the reciprocal SVM peer relationship.
-The tool checks intercluster LIF availability on both clusters, reciprocal cluster peering, optional reciprocal SVM peering, and source-to-destination ONTAP version compatibility using the bundled NetApp asynchronous XDP compatibility matrix. It returns all missing or unverifiable prerequisites in one response.`
+const ValidateReplication = `Read-only preflight for SnapMirror replication. It makes only GET requests and never creates or changes anything.
+destination_cluster_name is required. Give source.path and destination.path together, both the same kind: <svm>:<volume>, <svm>: for SVM DR, <svm>:/cg/<name> for a consistency group or <svm>:/bucket/<name> for an S3 bucket. Without paths, give source_svm and destination_svm. policy_name is optional.
+Set source_cluster_name to the registered source cluster. Omit it when the source is on the destination cluster, or when its cluster is not known or not registered: the source SVM is then found through the destination SVM's peer, and only destination-side checks run if that cluster is not registered.
+It checks the SVMs, volumes, policy, SVM peering and any existing relationship on the destination, and across clusters the intercluster LIFs, cluster peering and ONTAP versions. Each check reports passed and verifiable.
+Call this before create_snapmirror when clusters or SVMs differ. Proceed only when can_replicate is true; otherwise report missing_prerequisites and stop.`
 
 const CreateQoSPolicy = `Create a QoS policy on a cluster by cluster name.`
 const UpdateQoSPolicy = `Update a QoS policy name, max throughput iops, min throughput iops, expected iops, peak iops and absolute min iops on a cluster by cluster name.`
@@ -163,7 +165,7 @@ const RemoveIGroupInitiator = `Remove an initiator from an igroup on a cluster b
 const CreateLunMap = `Create a LUN map on a cluster by cluster name. Maps a LUN to an igroup, making the LUN accessible to the initiators in the igroup.`
 const DeleteLunMap = `Delete a LUN map on a cluster by cluster name. Removes the mapping between a LUN and an igroup.`
 
-const CreateSnapMirror = `Create a SnapMirror relationship on a cluster by cluster name.`
+const CreateSnapMirror = `Create a SnapMirror relationship on the destination cluster, named by destination_cluster_name (cluster_name is not accepted). source.path, destination.path and source_cluster_name work as in validate_replication. Call validate_replication first when clusters or SVMs differ, and proceed only if can_replicate is true. This tool repeats the same read-only preflight before creating and refuses to create on any failed or unverifiable check. If a matching relationship already exists it is reused without a create request, and the result gives its state and any initialize, resync or resume step it needs.`
 const UpdateSnapMirror = `Update a SnapMirror relationship on a cluster by cluster name. Supports updating the snapmirror policy, snapmirror relationship state and transfer schedule of an existing relationship identified by its destination SVM and volume.`
 const DeleteSnapMirror = `Delete a SnapMirror relationship on a cluster by cluster name. Identifies the relationship by destination SVM and volume names.`
 const ModifySnapMirror = `Update or delete a SnapMirror relationship on a cluster by cluster name. Identifies the relationship by destination SVM and volume names. initialize, break, resync, quiesce (or pause) and resume operations are supported for update.`
