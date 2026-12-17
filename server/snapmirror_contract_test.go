@@ -417,7 +417,7 @@ func snapMirrorCreatePreflight(relationshipResponse ...string) []exchange {
 	const (
 		clusterName = "/api/cluster?fields=*"
 		svmFields   = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name=contract-cluster&peer.svm.name="
-		volFields   = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode%2Cnas.path&max_records=2&name="
+		volFields   = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode&max_records=2&name="
 	)
 	relationshipResult := `{"records":[],"num_records":0}`
 	if len(relationshipResponse) > 0 {
@@ -477,6 +477,80 @@ func TestCreateSnapMirrorBlocksWhenSVMPeerIsMissing(t *testing.T) {
 	assert.True(t, isErr)
 	assert.Contains(t, text, "SnapMirror preflight failed")
 	assert.Contains(t, text, "no SVM peer relationship")
+	// The checks survive the error result as JSON in the text.
+	assert.Contains(t, text, `Preflight result: {"message":`)
+	assert.Contains(t, text, `"name":"svm_peer","scope":"source","passed":false`)
+}
+
+// TestExistingRelationshipConflictReasons covers how an existing relationship on the requested
+// destination is reported when some of its details are missing.
+func TestExistingRelationshipConflictReasons(t *testing.T) {
+	tests := []struct {
+		name, relationship, want string
+	}{
+		{name: "local relationship with a different source is a conflict, not unverifiable",
+			relationship: `{"uuid":"r1","state":"snapmirrored","source":{"path":"othersvm:othervol"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}`,
+			want:         "already has a conflicting SnapMirror relationship (different source path"},
+		{name: "a different policy is a conflict even when the source cluster is missing",
+			relationship: `{"uuid":"r1","state":"snapmirrored","source":{"path":"srsvm:srvol"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Other"}}`,
+			want:         "(different policy;"},
+		{name: "otherwise matching relationship without a source cluster is unverifiable",
+			relationship: `{"uuid":"r1","state":"snapmirrored","source":{"path":"srsvm:srvol"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}`,
+			want:         "could not compare the existing SnapMirror relationship on dtsvm:dtvol with the request because the source cluster is missing"},
+		{name: "all missing details are named together",
+			relationship: `{"uuid":"r1","state":"snapmirrored","destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}`,
+			want:         "because the source path, source cluster are missing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scripts := remoteSnapMirrorScripts(true, true, true, true)
+			dst := scripts["destination"]
+			dst = dst[:len(dst)-2] // the create request is not sent
+			for i, e := range dst {
+				if strings.HasPrefix(e.path, "/api/snapmirror/relationships?") {
+					dst[i].resp = `{"records":[` + tt.relationship + `],"num_records":1}`
+				}
+			}
+			scripts["destination"] = dst
+			cs := newMultiClusterSession(t, "multiplex", scripts)
+			text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+				"destination_cluster_name": "destination",
+				"source_cluster_name":      "source",
+				"source.path":              "srsvm:srvol",
+				"destination.path":         "dtsvm:dtvol",
+				"policy_name":              "Asynchronous",
+			})
+			assert.True(t, isErr)
+			assert.Contains(t, text, tt.want)
+		})
+	}
+}
+
+// TestValidateReplicationSVMPeerNeedsPeerClusterName checks that the SVM peer is not looked up
+// without a cluster filter when the peer cluster's name is unknown.
+func TestValidateReplicationSVMPeerNeedsPeerClusterName(t *testing.T) {
+	preflight := snapMirrorCreatePreflight()[1:] // validate_replication sends no local source probe
+	script := make([]exchange, 0, len(preflight))
+	for _, e := range preflight {
+		switch {
+		case strings.HasPrefix(e.path, "/api/svm/peers"):
+			continue // no SVM peer lookups without a peer cluster name
+		case e.path == "/api/cluster?fields=*":
+			e.resp = `{"version":{"generation":9,"major":9,"minor":15}}` // no cluster name
+		}
+		script = append(script, e)
+	}
+	cs := newContractSession(t, "multiplex", script)
+	text, isErr := callTool(t, cs, "validate_replication", map[string]any{
+		"source_cluster_name":      contractCluster,
+		"destination_cluster_name": contractCluster,
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, `"can_replicate":false`)
+	assert.Contains(t, text, "could not verify SVM peer srsvm to dtsvm on source cluster contract-cluster because the peer cluster's name is unknown")
 }
 
 func TestCreateSnapMirrorReusesMatchingRelationship(t *testing.T) {
@@ -499,7 +573,7 @@ func TestCreateSnapMirrorReusesMatchingRelationship(t *testing.T) {
 func unregisteredSourceScript(peer string, includeCreate bool) []exchange {
 	const (
 		peerLookup = "/api/svm/peers?fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.svm.name=prodsvm&svm.name=drsvm"
-		volFields  = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode%2Cnas.path&max_records=2&name="
+		volFields  = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode&max_records=2&name="
 	)
 	script := []exchange{
 		{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=prodsvm", resp: `{"records":[],"num_records":0}`},
@@ -680,6 +754,35 @@ func TestValidateReplicationCrossClusterSyncPolicy(t *testing.T) {
 	assert.Contains(t, text, "the bundled asynchronous XDP compatibility matrix does not apply")
 }
 
+func TestValidateReplicationContinuousPolicySkipsAsyncMatrix(t *testing.T) {
+	scripts := withPolicy(remoteSnapMirrorScripts(true, true, true, true), "S3Mirror",
+		`{"records":[{"name":"S3Mirror","type":"continuous","scope":"cluster"}],"num_records":1}`)
+	for cluster, script := range scripts {
+		var kept []exchange
+		for _, e := range script {
+			switch {
+			case strings.HasPrefix(e.path, "/api/storage/volumes"), e.method == http.MethodPost, strings.HasPrefix(e.path, "/api/cluster/jobs/"):
+				continue // bucket endpoints have no volume lookups, and validate sends no create
+			case strings.HasPrefix(e.path, "/api/snapmirror/relationships?"):
+				e.path = strings.Replace(e.path, "destination.path=dtsvm%3Adtvol", "destination.path="+url.QueryEscape("dtsvm:/bucket/b1-dr"), 1)
+			}
+			kept = append(kept, e)
+		}
+		scripts[cluster] = kept
+	}
+	cs := newMultiClusterSession(t, "multiplex", scripts)
+	text, isErr := callTool(t, cs, "validate_replication", map[string]any{
+		"destination_cluster_name": "destination",
+		"source_cluster_name":      "source",
+		"source.path":              "srsvm:/bucket/b1",
+		"destination.path":         "dtsvm:/bucket/b1-dr",
+		"policy_name":              "S3Mirror",
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, `"can_replicate":true`)
+	assert.Contains(t, text, `policy \"S3Mirror\" is continuous; the bundled asynchronous XDP compatibility matrix does not apply`)
+}
+
 func TestCreateSnapMirrorBlocksUnsupportedPolicyType(t *testing.T) {
 	scripts := remoteSnapMirrorScripts(true, true, true, true)
 	dst := scripts["destination"]
@@ -745,31 +848,139 @@ func TestCreateSnapMirrorRejectsMixedEndpointKinds(t *testing.T) {
 }
 
 func TestCreateSnapMirrorReuseReportsRelationshipState(t *testing.T) {
+	// destinationType is the destination volume's type as ONTAP reports it: breaking a
+	// relationship turns its dp destination into an rw volume until it is resynced.
 	tests := []struct {
-		name, state, health, want string
+		name, state, health, destinationType, sourcePath, want string
+		wantErr                                                bool
 	}{
-		{name: "uninitialized", state: "uninitialized", health: `"healthy":true`, want: "run initialize_snapmirror, or modify_snapmirror with operation initialize"},
-		{name: "broken off", state: "broken_off", health: `"healthy":true`, want: "run resync_snapmirror, or modify_snapmirror with operation resync"},
-		{name: "paused", state: "paused", health: `"healthy":true`, want: "run modify_snapmirror with operation resume"},
-		{name: "unhealthy", state: "snapmirrored", health: `"healthy":false,"unhealthy_reason":[{"message":"Transfer failed."}]`, want: "it is replicating (state=snapmirrored); it is unhealthy: Transfer failed."},
+		{name: "uninitialized", state: "uninitialized", health: `"healthy":true`, destinationType: "dp", want: `call modify_snapmirror with operation "update" and snapmirror_update.snapmirror_operation "initialize" (in legacy tool mode, initialize_snapmirror)`},
+		{name: "broken off with rw destination", state: "broken_off", health: `"healthy":true`, destinationType: "rw", want: `call modify_snapmirror with operation "update" and snapmirror_update.snapmirror_operation "resync" (in legacy tool mode, resync_snapmirror)`},
+		{name: "paused", state: "paused", health: `"healthy":true`, destinationType: "dp", want: `call modify_snapmirror with operation "update" and snapmirror_update.snapmirror_operation "resume" (in legacy tool mode, update_snapmirror with state snapmirrored)`},
+		{name: "unhealthy", state: "snapmirrored", health: `"healthy":false,"unhealthy_reason":[{"message":"Transfer failed."}]`, destinationType: "dp", want: "it is replicating (state=snapmirrored); it is unhealthy: Transfer failed."},
+		{name: "rw destination of a replicating relationship is rejected", state: "snapmirrored", health: `"healthy":true`, destinationType: "rw",
+			want: "destination volume dtsvm:dtvol is not a data-protection volume (type=rw)", wantErr: true},
+		{name: "rw destination of a conflicting broken-off relationship is rejected", state: "broken_off", health: `"healthy":true`, destinationType: "rw", sourcePath: "othersvm:othervol",
+			want: "destination volume dtsvm:dtvol is not a data-protection volume (type=rw)", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			relationship := `{"records":[{"uuid":"relationship-1","state":"` + tt.state + `",` + tt.health + `,"source":{"path":"srsvm:srvol"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}],"num_records":1}`
-			cs := newMultiClusterSession(t, "multiplex", map[string][]exchange{
-				contractCluster: snapMirrorCreatePreflight(relationship),
-			})
+			sourcePath := tt.sourcePath
+			if sourcePath == "" {
+				sourcePath = "srsvm:srvol"
+			}
+			relationship := `{"records":[{"uuid":"relationship-1","state":"` + tt.state + `",` + tt.health + `,"source":{"path":"` + sourcePath + `"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}],"num_records":1}`
+			script := snapMirrorCreatePreflight(relationship)
+			for i := range script {
+				if strings.Contains(script[i].path, "dtvol&svm.name=dtsvm") {
+					script[i].resp = strings.Replace(script[i].resp, `"type":"dp"`, `"type":"`+tt.destinationType+`"`, 1)
+				}
+			}
+			cs := newMultiClusterSession(t, "multiplex", map[string][]exchange{contractCluster: script})
 			text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
 				"destination_cluster_name": contractCluster,
 				"source.path":              "srsvm:srvol",
 				"destination.path":         "dtsvm:dtvol",
 				"policy_name":              "Asynchronous",
 			})
-			assert.False(t, isErr)
-			assert.Contains(t, text, "matching SnapMirror relationship already exists, so no new relationship was created")
+			assert.Equal(t, isErr, tt.wantErr)
+			if !tt.wantErr {
+				assert.Contains(t, text, "matching SnapMirror relationship already exists, so no new relationship was created")
+			}
 			assert.Contains(t, text, tt.want)
 		})
 	}
+}
+
+// TestCreateSnapMirrorReuseHintIsAccepted follows the resync hint given for a reused broken-off
+// relationship and checks that modify_snapmirror accepts those exact arguments.
+func TestCreateSnapMirrorReuseHintIsAccepted(t *testing.T) {
+	relationship := `{"records":[{"uuid":"relationship-1","state":"broken_off","healthy":true,"source":{"path":"srsvm:srvol"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}],"num_records":1}`
+	script := snapMirrorCreatePreflight(relationship)
+	for i := range script {
+		if strings.Contains(script[i].path, "dtvol&svm.name=dtsvm") {
+			script[i].resp = strings.Replace(script[i].resp, `"type":"dp"`, `"type":"rw"`, 1)
+		}
+	}
+	script = append(script,
+		exchange{method: http.MethodGet, path: "/api/snapmirror/relationships?fields=uuid,policy.type&destination.path=dtsvm:dtvol",
+			resp: `{"num_records":1,"records":[{"uuid":"relationship-1","policy":{"type":"async"}}]}`},
+		exchange{method: http.MethodPatch, path: "/api/snapmirror/relationships/relationship-1", body: `{"state":"snapmirrored"}`, status: http.StatusAccepted, resp: `{"job":{"uuid":"job-1"}}`},
+		exchange{method: http.MethodGet, path: "/api/cluster/jobs/job-1", resp: `{"uuid":"job-1","state":"success"}`},
+	)
+	cs := newContractSession(t, "multiplex", script)
+	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+		"destination_cluster_name": contractCluster,
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, `call modify_snapmirror with operation "update" and snapmirror_update.snapmirror_operation "resync"`)
+
+	text, isErr = callTool(t, cs, "modify_snapmirror", map[string]any{
+		"cluster_name":      contractCluster,
+		"destination.path":  "dtsvm:dtvol",
+		"operation":         "update",
+		"snapmirror_update": map[string]any{"snapmirror_operation": "resync"},
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, "SnapMirror relationship resynced successfully")
+}
+
+// TestCreateSnapMirrorSendsNormalizedInputs checks that create_snapmirror sends ONTAP the trimmed,
+// normalized values its preflight validated, and rejects a blank policy.
+func TestCreateSnapMirrorSendsNormalizedInputs(t *testing.T) {
+	t.Run("padded paths, cluster and policy", func(t *testing.T) {
+		script := append(snapMirrorCreatePreflight(),
+			exchange{method: http.MethodPost, path: "/api/snapmirror/relationships",
+				body:   `{"source":{"path":"srsvm:srvol"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}`,
+				status: http.StatusAccepted, resp: `{"job":{"uuid":"job-1"}}`},
+			exchange{method: http.MethodGet, path: "/api/cluster/jobs/job-1", resp: `{"uuid":"job-1","state":"success"}`})
+		cs := newContractSession(t, "multiplex", script)
+		text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+			"destination_cluster_name": " " + contractCluster + " ",
+			"source.path":              " srsvm : srvol ",
+			"destination.path":         "dtsvm:dtvol ",
+			"policy_name":              " Asynchronous ",
+		})
+		assert.False(t, isErr)
+		assert.Contains(t, text, "SnapMirror relationship created successfully")
+	})
+	t.Run("blank policy is rejected", func(t *testing.T) {
+		cs := newContractSession(t, "multiplex", nil)
+		text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+			"destination_cluster_name": contractCluster,
+			"source.path":              "srsvm:srvol",
+			"destination.path":         "dtsvm:dtvol",
+			"policy_name":              "   ",
+		})
+		assert.True(t, isErr)
+		assert.Contains(t, text, "policy_name is required")
+	})
+}
+
+// TestValidateReplicationBrokenOffDestination checks the destination_volume message the
+// preflight gives for the rw destination of a matching broken-off relationship.
+func TestValidateReplicationBrokenOffDestination(t *testing.T) {
+	relationship := `{"records":[{"uuid":"relationship-1","state":"broken_off","healthy":true,"source":{"path":"srsvm:srvol"},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}],"num_records":1}`
+	script := snapMirrorCreatePreflight(relationship)[1:] // validate_replication skips the local source SVM probe
+	for i := range script {
+		if strings.Contains(script[i].path, "dtvol&svm.name=dtsvm") {
+			script[i].resp = strings.Replace(script[i].resp, `"type":"dp"`, `"type":"rw"`, 1)
+		}
+	}
+	cs := newContractSession(t, "multiplex", script)
+	text, isErr := callTool(t, cs, "validate_replication", map[string]any{
+		"source_cluster_name":      contractCluster,
+		"destination_cluster_name": contractCluster,
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, `"can_replicate":true`)
+	assert.Contains(t, text, "is a read-write volume because its matching SnapMirror relationship is broken off; resync turns it back into a data-protection volume")
 }
 
 func TestCreateSnapMirrorDestinationClusterName(t *testing.T) {
@@ -797,6 +1008,20 @@ func TestCreateSnapMirrorDestinationClusterName(t *testing.T) {
 		})
 		assert.True(t, isErr)
 		assert.Contains(t, text, "destination_cluster_name")
+	})
+
+	// cluster_name was replaced by destination_cluster_name; the old call shape is refused
+	// before any request reaches ONTAP.
+	t.Run("removed cluster_name is rejected", func(t *testing.T) {
+		cs := newContractSession(t, "multiplex", nil)
+		text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+			"cluster_name":     contractCluster,
+			"source.path":      "srsvm:srvol",
+			"destination.path": "dtsvm:dtvol",
+			"policy_name":      "Asynchronous",
+		})
+		assert.True(t, isErr)
+		assert.Contains(t, text, `unexpected additional properties ["cluster_name"]`)
 	})
 }
 
@@ -840,11 +1065,173 @@ func TestCreateSnapMirrorSmallerDestination(t *testing.T) {
 	}
 }
 
+// renamedSourcePeer edits remoteSnapMirrorScripts so the destination knows the source cluster
+// (whose own name is source-ontap) by the cluster peer name src-old, as after a rename.
+func renamedSourcePeer(scripts map[string][]exchange, relationship string) map[string][]exchange {
+	dst := scripts["destination"]
+	for i, e := range dst {
+		switch {
+		case strings.HasPrefix(e.path, "/api/cluster/peers?"):
+			dst[i].resp = `{"records":[{"name":"src-old","uuid":"peer-2","status":{"state":"available"}}],"num_records":1}`
+		case strings.HasPrefix(e.path, "/api/svm/peers?"):
+			dst[i].path = strings.Replace(e.path, "peer.cluster.name=source-ontap", "peer.cluster.name=src-old", 1)
+		case strings.HasPrefix(e.path, "/api/snapmirror/relationships?") && relationship != "":
+			dst[i].resp = relationship
+		case e.method == http.MethodPost:
+			dst[i].body = strings.Replace(e.body, `"cluster":{"name":"source-ontap"}`, `"cluster":{"name":"src-old"}`, 1)
+		}
+	}
+	scripts["destination"] = dst
+	return scripts
+}
+
+func TestCreateSnapMirrorUsesDestinationPeerNameForSource(t *testing.T) {
+	cs := newMultiClusterSession(t, "multiplex", renamedSourcePeer(remoteSnapMirrorScripts(true, true, true, true), ""))
+	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+		"destination_cluster_name": "destination",
+		"source_cluster_name":      "source",
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, "SnapMirror relationship created successfully")
+}
+
+func TestCreateSnapMirrorReusesRelationshipFromRenamedPeer(t *testing.T) {
+	relationship := `{"records":[{"uuid":"relationship-1","state":"snapmirrored","healthy":true,"source":{"path":"srsvm:srvol","cluster":{"name":"src-old"}},"destination":{"path":"dtsvm:dtvol"},"policy":{"name":"Asynchronous"}}],"num_records":1}`
+	scripts := remoteSnapMirrorScripts(true, true, true, true)
+	dst := scripts["destination"]
+	scripts["destination"] = dst[:len(dst)-2] // a matching relationship is reused, so no create request
+	cs := newMultiClusterSession(t, "multiplex", renamedSourcePeer(scripts, relationship))
+	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+		"destination_cluster_name": "destination",
+		"source_cluster_name":      "source",
+		"source.path":              "srsvm:srvol",
+		"destination.path":         "dtsvm:dtvol",
+		"policy_name":              "Asynchronous",
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, "matching SnapMirror relationship already exists, so no new relationship was created")
+}
+
+// discoveryExchanges are the destination requests create_snapmirror makes, without
+// source_cluster_name, to find where a non-local source SVM lives: the local SVM probe, the SVM
+// peer lookup (which names peerName) and the cluster peer's remote name (remoteName).
+func discoveryExchanges(sourceSVM, destinationSVM, peerName, remoteName string) []exchange {
+	const peerFields = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500"
+	return []exchange{
+		{method: http.MethodGet, path: "/api/svm/svms?fields=name&max_records=2&name=" + sourceSVM, resp: `{"records":[],"num_records":0}`},
+		{method: http.MethodGet, path: "/api/svm/peers?" + peerFields + "&peer.svm.name=" + sourceSVM + "&svm.name=" + destinationSVM,
+			resp: `{"records":[{"uuid":"p1","state":"peered","applications":["snapmirror"],"svm":{"name":"` + destinationSVM + `"},"peer":{"cluster":{"name":"` + peerName + `"},"svm":{"name":"` + sourceSVM + `"}}}],"num_records":1}`},
+		{method: http.MethodGet, path: "/api/cluster/peers?fields=name%2Cremote.name&max_records=2&name=" + peerName,
+			resp: `{"records":[{"name":"` + peerName + `","remote":{"name":"` + remoteName + `"}}],"num_records":1}`},
+	}
+}
+
+func TestCreateSnapMirrorFindsRegisteredSourceThroughSVMPeer(t *testing.T) {
+	tests := []struct {
+		name, peerName string
+	}{
+		{name: "peer name matches the source's ONTAP name", peerName: "source-ontap"},
+		{name: "renamed peer matches through its remote name", peerName: "src-old"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scripts := remoteSnapMirrorScripts(true, true, true, true)
+			if tt.peerName != "source-ontap" {
+				scripts = renamedSourcePeer(scripts, "")
+			}
+			// Matching reads the source's cluster info (then cached) before the full preflight.
+			sourceInfo := exchange{method: http.MethodGet, path: "/api/cluster?fields=*", resp: `{"name":"source-ontap","version":{"generation":9,"major":16,"minor":1}}`}
+			scripts["source"] = append([]exchange{sourceInfo}, scripts["source"]...)
+			scripts["destination"] = append(discoveryExchanges("srsvm", "dtsvm", tt.peerName, "source-ontap"), scripts["destination"]...)
+
+			cs := newMultiClusterSession(t, "multiplex", scripts)
+			text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+				"destination_cluster_name": "destination",
+				"source.path":              "srsvm:srvol",
+				"destination.path":         "dtsvm:dtvol",
+				"policy_name":              "Asynchronous",
+			})
+			assert.False(t, isErr)
+			assert.Contains(t, text, "SnapMirror relationship created successfully")
+			if strings.Contains(text, "not registered") {
+				t.Errorf("a registered source must not be reported as unregistered: %s", text)
+			}
+		})
+	}
+}
+
+func TestCreateSnapMirrorPeerNotRegisteredWhileOtherClustersAre(t *testing.T) {
+	peered := `{"records":[{"uuid":"p1","state":"peered","applications":["snapmirror"],"svm":{"name":"drsvm"},"peer":{"cluster":{"name":"prod-ontap"},"svm":{"name":"prodsvm"}}}],"num_records":1}`
+	destination := unregisteredSourceScript(peered, true)
+	clusterPeer := discoveryExchanges("prodsvm", "drsvm", "prod-ontap", "prod-ontap")[2]
+	destination = append(destination[:2], append([]exchange{clusterPeer}, destination[2:]...)...)
+	cs := newMultiClusterSession(t, "multiplex", map[string][]exchange{
+		"destination": destination,
+		// another registered cluster, which is not the peered source
+		"other": {{method: http.MethodGet, path: "/api/cluster?fields=*", resp: `{"name":"other-ontap","version":{"generation":9,"major":16,"minor":1}}`}},
+	})
+	text, isErr := callTool(t, cs, "create_snapmirror", map[string]any{
+		"destination_cluster_name": "destination",
+		"source.path":              "prodsvm:vol1",
+		"destination.path":         "drsvm:vol1_dr",
+		"policy_name":              "Asynchronous",
+	})
+	assert.False(t, isErr)
+	assert.Contains(t, text, "SnapMirror relationship created successfully")
+	assert.Contains(t, text, "cluster prod-ontap, which is not registered")
+}
+
+// TestValidateReplicationWithoutSourceCluster checks that validate_replication, like
+// create_snapmirror, finds a source SVM through the destination SVM's peer when
+// source_cluster_name is omitted.
+func TestValidateReplicationWithoutSourceCluster(t *testing.T) {
+	t.Run("registered source cluster gets the full checks", func(t *testing.T) {
+		scripts := remoteSnapMirrorScripts(true, true, true, true)
+		dst := scripts["destination"]
+		scripts["destination"] = append(discoveryExchanges("srsvm", "dtsvm", "source-ontap", "source-ontap"), dst[:len(dst)-2]...)
+		sourceInfo := exchange{method: http.MethodGet, path: "/api/cluster?fields=*", resp: `{"name":"source-ontap","version":{"generation":9,"major":16,"minor":1}}`}
+		scripts["source"] = append([]exchange{sourceInfo}, scripts["source"]...)
+		cs := newMultiClusterSession(t, "multiplex", scripts)
+		text, isErr := callTool(t, cs, "validate_replication", map[string]any{
+			"destination_cluster_name": "destination",
+			"source.path":              "srsvm:srvol",
+			"destination.path":         "dtsvm:dtvol",
+			"policy_name":              "Asynchronous",
+		})
+		assert.False(t, isErr)
+		assert.Contains(t, text, `"can_replicate":true`)
+		assert.Contains(t, text, `was found through its SVM peer on registered cluster source`)
+	})
+	t.Run("unregistered source cluster gets destination-side checks", func(t *testing.T) {
+		peered := `{"records":[{"uuid":"p1","state":"peered","applications":["snapmirror"],"svm":{"name":"drsvm"},"peer":{"cluster":{"name":"prod-ontap"},"svm":{"name":"prodsvm"}}}],"num_records":1}`
+		script := unregisteredSourceScript(peered, false)
+		cs := newContractSession(t, "multiplex", script)
+		text, isErr := callTool(t, cs, "validate_replication", map[string]any{
+			"destination_cluster_name": contractCluster,
+			"source.path":              "prodsvm:vol1",
+			"destination.path":         "drsvm:vol1_dr",
+			"policy_name":              "Asynchronous",
+		})
+		assert.False(t, isErr)
+		assert.Contains(t, text, `"can_replicate":true`)
+		assert.Contains(t, text, "is on cluster prod-ontap, which is not registered")
+	})
+	t.Run("endpoints are needed without source_cluster_name", func(t *testing.T) {
+		cs := newContractSession(t, "multiplex", nil)
+		text, isErr := callTool(t, cs, "validate_replication", map[string]any{"destination_cluster_name": contractCluster})
+		assert.True(t, isErr)
+		assert.Contains(t, text, "source_cluster_name is required unless source_svm/destination_svm or source.path/destination.path are given")
+	})
+}
+
 func remoteSnapMirrorScripts(sourcePeerAvailable, destinationPeerAvailable, sourceSVMPeerAvailable, destinationSVMPeerAvailable bool) map[string][]exchange { // nolint:unparam
 	const lifFields = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.home_node.name&max_records=500&services=intercluster_core"
 	const clusterPeerFields = "fields=name%2Cuuid%2Cstatus&max_records=500&remote.name="
 	const svmPeerFields = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name="
-	const volumeFields = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode%2Cnas.path&max_records=2&name="
+	const volumeFields = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode&max_records=2&name="
 	lifs := exchange{method: http.MethodGet, path: "/api/network/ip/interfaces?" + lifFields,
 		resp: `{"records":[{"name":"icl1","enabled":true,"state":"up","location":{"home_node":{"name":"node1"}}}],"num_records":1}`}
 	nodeCount := exchange{method: http.MethodGet, path: "/api/cluster/nodes?max_records=500", resp: `{"num_records":1}`}

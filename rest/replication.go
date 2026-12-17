@@ -60,9 +60,6 @@ type ReplicationVolume struct {
 	SVM struct {
 		Name string `json:"name"`
 	} `json:"svm"`
-	NAS struct {
-		Path string `json:"path"`
-	} `json:"nas"`
 }
 
 func (c *Client) FindReplicationSVM(ctx context.Context, name string) (bool, error) {
@@ -147,7 +144,7 @@ func (c *Client) FindReplicationVolume(ctx context.Context, svm, volume string) 
 	params := url.Values{}
 	params.Set("name", volume)
 	params.Set("svm.name", svm)
-	params.Set("fields", "uuid,name,svm.name,type,state,size,autosize.mode,nas.path")
+	params.Set("fields", "uuid,name,svm.name,type,state,size,autosize.mode")
 	raw, err := c.GenericGet(ctx, "/storage/volumes", params, 2)
 	if err != nil {
 		return ReplicationVolume{}, false, err
@@ -258,6 +255,32 @@ func (c *Client) GetClusterPeers(ctx context.Context, peerCluster string) ([]Clu
 		return nil, err
 	}
 	return result.Records, nil
+}
+
+// GetClusterPeerRemoteName returns the remote cluster's own name for the local cluster peer
+// named peerName, or "" when there is no single such peer.
+func (c *Client) GetClusterPeerRemoteName(ctx context.Context, peerName string) (string, error) {
+	params := url.Values{}
+	params.Set("name", peerName)
+	params.Set("fields", "name,remote.name")
+	raw, err := c.GenericGet(ctx, "/cluster/peers", params, 2)
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		Records []struct {
+			Remote struct {
+				Name string `json:"name"`
+			} `json:"remote"`
+		} `json:"records"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", err
+	}
+	if len(result.Records) != 1 {
+		return "", nil
+	}
+	return result.Records[0].Remote.Name, nil
 }
 
 func (c *Client) GetSVMPeers(ctx context.Context, localSVM, peerCluster, peerSVM string) ([]SVMPeer, error) {

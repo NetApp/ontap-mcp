@@ -782,7 +782,7 @@ type ClusterPeer struct {
 }
 
 type ValidateReplicationParams struct {
-	SourceCluster      string `json:"source_cluster_name" jsonschema:"source cluster name, from list_registered_clusters"`
+	SourceCluster      string `json:"source_cluster_name,omitzero" jsonschema:"source cluster name, from list_registered_clusters; omit when the source is on the destination cluster or its cluster is unknown or not registered, and the source SVM is found through the destination SVM's peer"`
 	DestinationCluster string `json:"destination_cluster_name" jsonschema:"destination cluster name, from list_registered_clusters"`
 	SourceSVM          string `json:"source_svm,omitzero" jsonschema:"optional source SVM name; destination_svm is required when this is provided"`
 	DestinationSVM     string `json:"destination_svm,omitzero" jsonschema:"optional destination SVM name; source_svm is required when this is provided"`

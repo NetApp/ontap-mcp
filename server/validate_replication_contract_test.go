@@ -161,7 +161,7 @@ func crossClusterProtectScripts(sourcePeerAvailable, destinationPeerAvailable, s
 		lifFields         = "fields=name%2Cenabled%2Cstate%2Cip.address%2Clocation.home_node.name&max_records=500&services=intercluster_core"
 		clusterPeerFields = "fields=name%2Cuuid%2Cstatus&max_records=500&remote.name="
 		svmPeerFields     = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name="
-		volumeFields      = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode%2Cnas.path&max_records=2&name="
+		volumeFields      = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode&max_records=2&name="
 	)
 	lifs := exchange{method: http.MethodGet, path: "/api/network/ip/interfaces?" + lifFields,
 		resp: `{"records":[{"name":"icl1","enabled":true,"state":"up","location":{"home_node":{"name":"node1"}}}],"num_records":1}`}
@@ -317,7 +317,7 @@ func TestValidateReplicationContractProtectWorkflow(t *testing.T) {
 
 func protectWorkflowScript(tt replicationProtectCase, sourceSVM, destinationSVM string) []exchange {
 	const (
-		volumeFields = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode%2Cnas.path&max_records=2&name="
+		volumeFields = "fields=uuid%2Cname%2Csvm.name%2Ctype%2Cstate%2Csize%2Cautosize.mode&max_records=2&name="
 		peerFields   = "fields=uuid%2Cstate%2Capplications%2Csvm.name%2Cpeer.cluster.name%2Cpeer.svm.name&max_records=500&peer.cluster.name=contract-cluster&peer.svm.name="
 	)
 	sourceState, sourceType := tt.sourceState, tt.sourceType

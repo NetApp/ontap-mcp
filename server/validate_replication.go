@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/netapp/ontap-mcp/ontap"
@@ -50,6 +52,12 @@ type validateReplicationArgs struct {
 	// only destination-side checks run; ONTAP validates the source when the relationship is created.
 	unregisteredSourceCluster string
 	unregisteredSourcePeers   []rest.SVMPeer
+	// discoveredSourceCluster is the registered source cluster found through the destination
+	// SVM's peer when source_cluster_name was omitted.
+	discoveredSourceCluster string
+	// sourceClusterOmitted is set when validate_replication was called without
+	// source_cluster_name; the source is then looked up from the destination, as create does.
+	sourceClusterOmitted bool
 }
 
 func newValidateReplication(p tool.ValidateReplicationParams) (validateReplicationArgs, error) {
@@ -60,11 +68,14 @@ func newValidateReplication(p tool.ValidateReplicationParams) (validateReplicati
 		destinationSVM:     strings.TrimSpace(p.DestinationSVM),
 		policyName:         strings.TrimSpace(p.PolicyName),
 	}
-	if args.sourceCluster == "" {
-		return validateReplicationArgs{}, errors.New("source_cluster_name is required")
-	}
 	if args.destinationCluster == "" {
 		return validateReplicationArgs{}, errors.New("destination_cluster_name is required")
+	}
+	if args.sourceCluster == "" {
+		// Like create_snapmirror: the source is assumed to be on the destination cluster, and a
+		// source SVM found only through an SVM peer is looked up from there.
+		args.sourceCluster = args.destinationCluster
+		args.sourceClusterOmitted = true
 	}
 
 	if (args.sourceSVM == "") != (args.destinationSVM == "") {
@@ -93,11 +104,22 @@ func newValidateReplication(p tool.ValidateReplicationParams) (validateReplicati
 			args.destinationVolume = destination.name
 		}
 	}
+	if strings.EqualFold(args.sourceCluster, args.destinationCluster) {
+		switch {
+		case args.sourcePath != "" && strings.EqualFold(args.sourcePath, args.destinationPath):
+			return validateReplicationArgs{}, fmt.Errorf("source.path and destination.path are the same endpoint (%s) on the same cluster; SnapMirror needs a different destination", args.sourcePath)
+		case args.sourcePath == "" && args.sourceSVM != "" && strings.EqualFold(args.sourceSVM, args.destinationSVM):
+			return validateReplicationArgs{}, fmt.Errorf("source_svm and destination_svm are the same SVM (%s) on the same cluster; give endpoint paths or a different destination SVM", args.sourceSVM)
+		}
+	}
 	args.checkSVMPeer = args.sourceSVM != "" &&
 		(!strings.EqualFold(args.sourceCluster, args.destinationCluster) ||
 			!strings.EqualFold(args.sourceSVM, args.destinationSVM))
 	if strings.EqualFold(args.sourceCluster, args.destinationCluster) &&
 		args.sourceSVM == "" && args.sourcePath == "" {
+		if args.sourceClusterOmitted {
+			return validateReplicationArgs{}, errors.New("source_cluster_name is required unless source_svm/destination_svm or source.path/destination.path are given")
+		}
 		return validateReplicationArgs{}, errors.New("same-cluster validation requires source_svm/destination_svm or source.path/destination.path")
 	}
 	return args, nil
@@ -215,6 +237,114 @@ func findUnregisteredSource(ctx context.Context, client *rest.Client, destinatio
 	}
 }
 
+// sourceLookup says where the source SVM is when source_cluster_name was omitted and the source
+// SVM is not on the destination cluster. Both fields are empty when it is local or not peered.
+type sourceLookup struct {
+	// registered is the registered cluster the source SVM is on.
+	registered string
+	// unregistered is the cluster peer name of a source cluster that is not registered.
+	unregistered string
+	peers        []rest.SVMPeer
+}
+
+// lookUpOmittedSource finds the source SVM's cluster through the destination SVM's peer. It is
+// shared by validate_replication and create_snapmirror so both reach the same answer.
+func (a *App) lookUpOmittedSource(ctx context.Context, destinationClient *rest.Client, destinationCanonical string, args validateReplicationArgs) (sourceLookup, error) {
+	if args.sourceSVM == "" || strings.EqualFold(args.sourceSVM, args.destinationSVM) {
+		return sourceLookup{}, nil
+	}
+	peerCluster, peers, err := findUnregisteredSource(ctx, destinationClient, args.destinationSVM, args.sourceSVM)
+	if err != nil || peerCluster == "" {
+		return sourceLookup{}, err
+	}
+	registered, err := a.findRegisteredPeerCluster(ctx, destinationClient, peerCluster, destinationCanonical)
+	if err != nil {
+		return sourceLookup{}, err
+	}
+	if registered != "" {
+		return sourceLookup{registered: registered}, nil
+	}
+	return sourceLookup{unregistered: peerCluster, peers: peers}, nil
+}
+
+// withSourceLookup returns the preflight arguments for the source that lookup found: the full
+// cross-cluster arguments for a registered cluster, or destination-only ones for an unregistered one.
+func withSourceLookup(args validateReplicationArgs, lookup sourceLookup, params tool.ValidateReplicationParams) (validateReplicationArgs, error) {
+	switch {
+	case lookup.registered != "":
+		params.SourceCluster = lookup.registered
+		found, err := newValidateReplication(params)
+		if err != nil {
+			return validateReplicationArgs{}, err
+		}
+		found.discoveredSourceCluster = lookup.registered
+		return found, nil
+	case lookup.unregistered != "":
+		args.unregisteredSourceCluster = lookup.unregistered
+		args.unregisteredSourcePeers = lookup.peers
+	}
+	return args, nil
+}
+
+// registeredClusterLookupTimeout bounds each registered cluster's identity lookup while
+// matching a cluster peer, so an unreachable cluster cannot hold the destination lock for long.
+var registeredClusterLookupTimeout = 10 * time.Second
+
+// findRegisteredPeerCluster returns the registered cluster that the destination knows as cluster
+// peer peerName, or "" when none matches. It compares each registered cluster's ONTAP name with
+// the peer name and with the peer's remote name, since the two differ after a rename. Clusters
+// that cannot be reached are skipped.
+func (a *App) findRegisteredPeerCluster(ctx context.Context, destinationClient *rest.Client, peerName, destinationCanonical string) (string, error) {
+	var candidates []string
+	for name := range a.cfg.Pollers {
+		if !strings.EqualFold(name, destinationCanonical) {
+			candidates = append(candidates, name)
+		}
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	sort.Strings(candidates)
+
+	names := []string{peerName}
+	// Without the remote name a renamed registered cluster is missed, and the create falls back
+	// to the destination-only checks for an unregistered source.
+	if remoteName, err := destinationClient.GetClusterPeerRemoteName(ctx, peerName); err == nil && remoteName != "" {
+		names = append(names, remoteName)
+	}
+
+	// Look the candidates up in parallel, each with a short timeout: this runs while the caller
+	// holds the destination lock. Successful lookups are cached by getClusterRemote.
+	matched := make([]bool, len(candidates))
+	var wg sync.WaitGroup
+	for i, candidate := range candidates {
+		wg.Go(func() {
+			lookupCtx, cancel := context.WithTimeout(ctx, registeredClusterLookupTimeout)
+			defer cancel()
+			remote, err := a.getClusterRemote(lookupCtx, candidate)
+			if err != nil || remote.Name == "" {
+				return
+			}
+			matched[i] = slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, remote.Name) })
+		})
+	}
+	wg.Wait()
+	var matches []string
+	for i, candidate := range candidates {
+		if matched[i] {
+			matches = append(matches, candidate)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", nil
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("cluster peer %s matches more than one registered cluster (%s); set source_cluster_name", peerName, strings.Join(matches, ", "))
+	}
+}
+
 type replicationPreflight struct {
 	response          ValidateReplicationResponse
 	sourceClusterName string
@@ -262,6 +392,26 @@ func (a *App) ValidateReplication(ctx context.Context, _ *mcp.CallToolRequest, p
 		}
 	}()
 
+	if args.sourceClusterOmitted {
+		lookup, err := a.lookUpOmittedSource(ctx, destinationClient, destinationCanonical, args)
+		if err != nil {
+			return errorResult(err), empty, nil
+		}
+		if lookup.registered != "" {
+			// The destination lock is already held; readers do not block each other, and
+			// writers only TryLock, so waiting here cannot deadlock.
+			a.locks.RLock(lookup.registered)
+			defer a.locks.RUnlock(lookup.registered)
+			sourceCanonical = lookup.registered
+			if sourceClient, err = a.getClient(sourceCanonical); err != nil {
+				return errorResult(err), empty, err
+			}
+		}
+		if args, err = withSourceLookup(args, lookup, p); err != nil {
+			return errorResult(err), empty, nil
+		}
+	}
+
 	preflight := a.checkReplication(ctx, args, sourceCanonical, destinationCanonical, sourceClient, destinationClient)
 	return nil, preflight.response, nil
 }
@@ -285,6 +435,16 @@ func (a *App) checkReplication(
 		}
 	}
 
+	if args.discoveredSourceCluster != "" {
+		addCheck(ReplicationCheck{
+			Name:       "source_cluster",
+			Scope:      "source",
+			Passed:     true,
+			Verifiable: true,
+			Message: fmt.Sprintf("source_cluster_name was not set; source SVM %q was found through its SVM peer on registered cluster %s, so the full cross-cluster checks ran against that cluster",
+				args.sourceSVM, args.discoveredSourceCluster),
+		})
+	}
 	remoteSource := args.unregisteredSourceCluster != ""
 	sameCluster := sourceCanonical == destinationCanonical && !remoteSource
 	var sourceRemote, destinationRemote ontap.Remote
@@ -325,7 +485,7 @@ func (a *App) checkReplication(
 		addCheck(clusterInfoCheck("source", sourceCanonical, sourceRemote, sourceInfoErr))
 		destinationRemote, destinationInfoErr = destinationClient.GetClusterInfo(ctx)
 		addCheck(clusterInfoCheck("destination", destinationCanonical, destinationRemote, destinationInfoErr))
-		out.sourceClusterName = sourceRemote.Name
+		out.sourceClusterName = sourceRemote.Name // replaced by the destination's peer name below when known
 
 		sourcePeerName := destinationRemote.Name
 		if sourcePeerName == "" {
@@ -339,6 +499,12 @@ func (a *App) checkReplication(
 		addCheck(clusterPeerCheck("source", sourceCanonical, sourcePeerName, sourcePeers, sourcePeerErr))
 		destinationPeers, destinationPeerErr = destinationClient.GetClusterPeers(ctx, destinationPeerName)
 		addCheck(clusterPeerCheck("destination", destinationCanonical, destinationPeerName, destinationPeers, destinationPeerErr))
+		// The destination knows the source by its cluster peer name, which can differ from the
+		// source's own name after a rename; ONTAP expects that name in source.cluster.name.
+		//nolint:gosec // G602 false positive: guarded slice access.
+		if len(destinationPeers) == 1 && destinationPeers[0].Name != "" {
+			out.sourceClusterName = destinationPeers[0].Name
+		}
 	}
 
 	if args.checkSVMPeer && remoteSource {
@@ -359,10 +525,20 @@ func (a *App) checkReplication(
 		if len(destinationPeers) == 1 && destinationPeers[0].Name != "" {
 			destinationPeerClusterName = destinationPeers[0].Name
 		}
-		sourceSVMPeers, sourceSVMPeerErr := sourceClient.GetSVMPeers(ctx, args.sourceSVM, sourcePeerClusterName, args.destinationSVM)
-		addCheck(svmPeerCheck("source", sourceCanonical, args.sourceSVM, args.destinationSVM, sourceSVMPeers, sourceSVMPeerErr))
-		destinationSVMPeers, destinationSVMPeerErr := destinationClient.GetSVMPeers(ctx, args.destinationSVM, destinationPeerClusterName, args.sourceSVM)
-		addCheck(svmPeerCheck("destination", destinationCanonical, args.destinationSVM, args.sourceSVM, destinationSVMPeers, destinationSVMPeerErr))
+		// Without the peer cluster's name the lookup would match a same-named SVM on any
+		// cluster, so the SVM peer cannot be verified.
+		if sourcePeerClusterName == "" {
+			addCheck(unknownPeerClusterCheck("source", sourceCanonical, args.sourceSVM, args.destinationSVM))
+		} else {
+			sourceSVMPeers, sourceSVMPeerErr := sourceClient.GetSVMPeers(ctx, args.sourceSVM, sourcePeerClusterName, args.destinationSVM)
+			addCheck(svmPeerCheck("source", sourceCanonical, args.sourceSVM, args.destinationSVM, sourceSVMPeers, sourceSVMPeerErr))
+		}
+		if destinationPeerClusterName == "" {
+			addCheck(unknownPeerClusterCheck("destination", destinationCanonical, args.destinationSVM, args.sourceSVM))
+		} else {
+			destinationSVMPeers, destinationSVMPeerErr := destinationClient.GetSVMPeers(ctx, args.destinationSVM, destinationPeerClusterName, args.sourceSVM)
+			addCheck(svmPeerCheck("destination", destinationCanonical, args.destinationSVM, args.sourceSVM, destinationSVMPeers, destinationSVMPeerErr))
+		}
 	}
 
 	if args.sourceSVM != "" && !remoteSource {
@@ -446,6 +622,10 @@ func (a *App) checkReplication(
 		}
 		addCheck(check)
 	}
+	// The destination check is added after the relationship lookup: a broken-off relationship
+	// leaves its destination as an rw volume, which is expected when that relationship is reused.
+	var destinationCheck *ReplicationCheck
+	destinationIsRW := false
 	if args.destinationVolume != "" {
 		destinationVolume, found, queryErr := destinationClient.FindReplicationVolume(ctx, args.destinationSVM, args.destinationVolume)
 		check := ReplicationCheck{Name: "destination_volume", Scope: "destination", Verifiable: queryErr == nil}
@@ -460,6 +640,7 @@ func (a *App) checkReplication(
 		case !strings.EqualFold(destinationVolume.State, "online"):
 			check.Message = fmt.Sprintf("destination volume %s:%s is not online (state=%s)", args.destinationSVM, args.destinationVolume, destinationVolume.State)
 		case !strings.EqualFold(destinationVolume.Type, "dp"):
+			destinationIsRW = strings.EqualFold(destinationVolume.Type, "rw")
 			check.Message = fmt.Sprintf("destination volume %s:%s is not a data-protection volume (type=%s)", args.destinationSVM, args.destinationVolume, destinationVolume.Type)
 		case destinationVolume.Size <= 0:
 			check.Verifiable = false
@@ -480,7 +661,7 @@ func (a *App) checkReplication(
 			check.Passed = true
 			check.Message = fmt.Sprintf("destination volume %s:%s exists, is online, and is a suitable data-protection volume", args.destinationSVM, args.destinationVolume)
 		}
-		addCheck(check)
+		destinationCheck = &check
 	}
 
 	if args.destinationPath != "" {
@@ -494,40 +675,27 @@ func (a *App) checkReplication(
 			check.Message = "no existing SnapMirror relationship uses the requested destination"
 		default:
 			out.existing = &relationship
-			expectedSource := args.sourcePath
-			expectedDestination := args.destinationPath
-			if relationship.Source.Path == "" || relationship.Destination.Path == "" ||
-				args.policyName != "" && relationship.Policy.Name == "" {
-				check.Verifiable = false
-				check.Message = "the existing SnapMirror relationship response omitted source, destination, or policy details needed for comparison"
-			}
-			sourceMatches := strings.EqualFold(relationship.Source.Path, expectedSource)
-			destinationMatches := strings.EqualFold(relationship.Destination.Path, expectedDestination)
-			clusterMatches := true
-			if !sameCluster {
-				clusterMatches = relationship.Source.Cluster.Name != "" && out.sourceClusterName != "" &&
-					strings.EqualFold(relationship.Source.Cluster.Name, out.sourceClusterName)
-				if !clusterMatches && (relationship.Source.Cluster.Name == "" || out.sourceClusterName == "") {
-					check.Verifiable = false
-					check.Message = "could not verify whether the existing SnapMirror relationship uses the requested remote source cluster"
-				}
-			} else if relationship.Source.Cluster.Name != "" && out.sourceClusterName != "" {
-				clusterMatches = strings.EqualFold(relationship.Source.Cluster.Name, out.sourceClusterName)
-			}
-			policyMatches := args.policyName == "" || strings.EqualFold(relationship.Policy.Name, args.policyName)
-			if check.Verifiable {
-				if sourceMatches && destinationMatches && clusterMatches && policyMatches {
-					check.Passed = true
-					check.Message = "a matching SnapMirror relationship already exists for the requested source, destination, and policy; " + existingRelationshipStatus(relationship)
-				} else {
-					check.Message = fmt.Sprintf("destination %s already has a conflicting SnapMirror relationship (source=%s, destination=%s, source_cluster=%s, policy=%s)", args.destinationPath, relationship.Source.Path, relationship.Destination.Path, relationship.Source.Cluster.Name, relationship.Policy.Name)
-				}
-			}
+			check.Passed, check.Verifiable, check.Message = compareExistingRelationship(relationship, args, sameCluster, out.sourceClusterName)
+		}
+		if destinationCheck != nil && destinationIsRW && check.Passed && out.existing != nil &&
+			strings.EqualFold(out.existing.State, "broken_off") {
+			destinationCheck.Passed = true
+			destinationCheck.Message = fmt.Sprintf("destination volume %s:%s is a read-write volume because its matching SnapMirror relationship is broken off; resync turns it back into a data-protection volume",
+				args.destinationSVM, args.destinationVolume)
+		}
+		if destinationCheck != nil {
+			addCheck(*destinationCheck)
+			destinationCheck = nil
 		}
 		addCheck(check)
 	}
+	if destinationCheck != nil {
+		addCheck(*destinationCheck)
+	}
 
-	syncPolicy := false
+	// nonAsyncPolicy is "synchronous" or "continuous" when the policy is not covered by the
+	// bundled asynchronous XDP matrix: sync policies, and continuous policies used for S3.
+	nonAsyncPolicy := ""
 	if args.policyName != "" {
 		policy, found, queryErr := destinationClient.FindReplicationPolicy(ctx, args.policyName, args.destinationSVM)
 		check := ReplicationCheck{Name: "snapmirror_policy", Scope: "destination", Verifiable: queryErr == nil}
@@ -547,10 +715,11 @@ func (a *App) checkReplication(
 			check.Passed = true
 			check.Message = fmt.Sprintf("asynchronous SnapMirror policy %q exists on destination cluster %s", args.policyName, destinationCanonical)
 		case strings.EqualFold(policy.Type, "sync"):
-			syncPolicy = true
+			nonAsyncPolicy = "synchronous"
 			check.Passed = true
 			check.Message = fmt.Sprintf("synchronous SnapMirror policy %q exists on destination cluster %s (sync_type=%s)", args.policyName, destinationCanonical, policy.SyncType)
 		case strings.EqualFold(policy.Type, "continuous"):
+			nonAsyncPolicy = "continuous"
 			check.Passed = true
 			check.Message = fmt.Sprintf("continuous SnapMirror policy %q exists on destination cluster %s", args.policyName, destinationCanonical)
 		default:
@@ -560,15 +729,16 @@ func (a *App) checkReplication(
 	}
 
 	if versionCheck != nil {
-		if syncPolicy && versionCheck.Scope == "source_to_destination" {
-			// The bundled matrix covers asynchronous XDP only, so it says nothing about sync.
+		if nonAsyncPolicy != "" && versionCheck.Scope == "source_to_destination" {
+			// The bundled matrix covers asynchronous volume XDP only, so it says nothing about
+			// sync or continuous (S3) replication.
 			versionCheck = &ReplicationCheck{
 				Name:       "version_compatibility",
 				Scope:      "source_to_destination",
 				Passed:     true,
 				Verifiable: true,
-				Message: fmt.Sprintf("policy %q is synchronous; the bundled asynchronous XDP compatibility matrix does not apply, so ONTAP version compatibility was not checked and ONTAP validates it when the relationship is created",
-					args.policyName),
+				Message: fmt.Sprintf("policy %q is %s; the bundled asynchronous XDP compatibility matrix does not apply, so ONTAP version compatibility was not checked and ONTAP validates it when the relationship is created",
+					args.policyName, nonAsyncPolicy),
 			}
 		}
 		addCheck(*versionCheck)
@@ -583,6 +753,58 @@ func (a *App) checkReplication(
 	return out
 }
 
+// compareExistingRelationship decides whether an existing relationship on the requested
+// destination matches the request. A known difference in source, destination, source cluster or
+// policy is a conflict even when other details are missing; only when nothing known differs do
+// missing details make the comparison unverifiable, and all of them are named.
+func compareExistingRelationship(rel rest.ReplicationRelationship, args validateReplicationArgs, sameCluster bool, sourceClusterName string) (bool, bool, string) {
+	var missing, differs []string
+	compare := func(what, got, want string) {
+		switch {
+		case got == "":
+			missing = append(missing, what)
+		case !strings.EqualFold(got, want):
+			differs = append(differs, what)
+		}
+	}
+	compare("source path", rel.Source.Path, args.sourcePath)
+	compare("destination path", rel.Destination.Path, args.destinationPath)
+	if args.policyName != "" {
+		compare("policy", rel.Policy.Name, args.policyName)
+	}
+	switch {
+	case !sameCluster && sourceClusterName == "":
+		missing = append(missing, "requested source cluster name")
+	case !sameCluster:
+		compare("source cluster", rel.Source.Cluster.Name, sourceClusterName)
+	case rel.Source.Cluster.Name != "" && sourceClusterName != "" && !strings.EqualFold(rel.Source.Cluster.Name, sourceClusterName):
+		// A same-cluster request against a relationship whose source is on another cluster.
+		differs = append(differs, "source cluster")
+	}
+
+	switch {
+	case len(differs) > 0:
+		return false, true, fmt.Sprintf("destination %s already has a conflicting SnapMirror relationship (different %s; existing source=%s, destination=%s, source_cluster=%s, policy=%s)",
+			args.destinationPath, strings.Join(differs, ", "), rel.Source.Path, rel.Destination.Path, rel.Source.Cluster.Name, rel.Policy.Name)
+	case len(missing) > 0:
+		verb := "are"
+		if len(missing) == 1 {
+			verb = "is"
+		}
+		return false, false, fmt.Sprintf("could not compare the existing SnapMirror relationship on %s with the request because the %s %s missing",
+			args.destinationPath, strings.Join(missing, ", "), verb)
+	default:
+		return true, true, "a matching SnapMirror relationship already exists for the requested source, destination, and policy; " + existingRelationshipStatus(rel)
+	}
+}
+
+// snapMirrorOperationHint says how to run a SnapMirror operation on the existing relationship:
+// modify_snapmirror, registered in the default multiplex tool mode, takes the operation inside
+// snapmirror_update; legacyTool is the equivalent in legacy tool mode.
+func snapMirrorOperationHint(operation, legacyTool string) string {
+	return fmt.Sprintf(`call modify_snapmirror with operation "update" and snapmirror_update.snapmirror_operation %q (in legacy tool mode, %s)`, operation, legacyTool)
+}
+
 func existingRelationshipStatus(rel rest.ReplicationRelationship) string {
 	state := strings.ToLower(rel.State)
 	var status string
@@ -590,11 +812,11 @@ func existingRelationshipStatus(rel rest.ReplicationRelationship) string {
 	case "snapmirrored", "in_sync":
 		status = fmt.Sprintf("it is replicating (state=%s)", state)
 	case "uninitialized":
-		status = "it is not initialized yet (state=uninitialized); run initialize_snapmirror, or modify_snapmirror with operation initialize, to start the baseline transfer"
+		status = "it is not initialized yet (state=uninitialized); " + snapMirrorOperationHint("initialize", "initialize_snapmirror") + " to start the baseline transfer"
 	case "broken_off":
-		status = "it is broken off (state=broken_off) and is not replicating; run resync_snapmirror, or modify_snapmirror with operation resync, to resume replication. Resync discards destination changes made since the break"
+		status = "it is broken off (state=broken_off) and is not replicating; " + snapMirrorOperationHint("resync", "resync_snapmirror") + " to resume replication. Resync discards destination changes made since the break"
 	case "paused":
-		status = "it is paused (state=paused, quiesced); run modify_snapmirror with operation resume, or update_snapmirror with state snapmirrored, to resume replication"
+		status = "it is paused (state=paused, quiesced); " + snapMirrorOperationHint("resume", "update_snapmirror with state snapmirrored") + " to resume replication"
 	case "out_of_sync", "synchronizing":
 		status = fmt.Sprintf("it is a synchronous relationship that is not in sync (state=%s); ONTAP resynchronizes it automatically, so check its health before relying on it", state)
 	case "":
@@ -716,6 +938,16 @@ func clusterPeerCheck(scope, cluster, peerName string, peers []rest.ClusterPeer,
 	check.Passed = true
 	check.Message = fmt.Sprintf("cluster peer %s is available on %s cluster %s", peerName, scope, cluster)
 	return check
+}
+
+func unknownPeerClusterCheck(scope, cluster, localSVM, peerSVM string) ReplicationCheck {
+	return ReplicationCheck{
+		Name:       "svm_peer",
+		Scope:      scope,
+		Verifiable: false,
+		Message: fmt.Sprintf("could not verify SVM peer %s to %s on %s cluster %s because the peer cluster's name is unknown",
+			localSVM, peerSVM, scope, cluster),
+	}
 }
 
 func svmPeerCheck(scope, cluster, localSVM, peerSVM string, peers []rest.SVMPeer, err error) ReplicationCheck {
