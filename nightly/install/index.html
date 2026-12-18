@@ -916,7 +916,7 @@ By default, it looks for <code>ontap.yaml</code> in its working directory (<code
 </tr>
 <tr>
 <td><code>--stateless</code></td>
-<td>Keep no per-client MCP sessions (default). Set <code>--stateless=false</code> only if your MCP client needs sessions; don't use it behind proxies or gateways that drop session headers.</td>
+<td>Keep no per-client MCP sessions (default). <code>GET</code> and <code>DELETE</code> requests to the MCP endpoint return <code>405 Method Not Allowed</code> in this mode. Set <code>--stateless=false</code> only if your MCP client needs sessions; don't use it behind proxies or gateways that drop session headers.</td>
 </tr>
 <tr>
 <td><code>--json-response</code></td>
@@ -924,7 +924,7 @@ By default, it looks for <code>ontap.yaml</code> in its working directory (<code
 </tr>
 <tr>
 <td><code>--session-timeout</code></td>
-<td>With <code>--stateless=false</code>, close sessions that have been idle this long (default <code>24h</code>, <code>0</code> never closes them).</td>
+<td>Requires <code>--stateless=false</code>. Close MCP sessions that have been idle this long (default <code>24h</code>, <code>0</code> never closes them, negative values are rejected).</td>
 </tr>
 <tr>
 <td><code>--inspect-traffic</code></td>
