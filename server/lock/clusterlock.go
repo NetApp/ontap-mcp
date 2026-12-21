@@ -32,6 +32,14 @@ func (m *Map) RUnlock(cluster string) {
 	m.getOrCreate(cluster).RUnlock()
 }
 
+// TryRLock takes a read lock on cluster if no write lock is held, without waiting.
+func (m *Map) TryRLock(cluster string) bool {
+	if cluster == "" {
+		return true
+	}
+	return m.getOrCreate(cluster).TryRLock()
+}
+
 func (m *Map) TryLock(cluster string) bool {
 	if cluster == "" {
 		return true

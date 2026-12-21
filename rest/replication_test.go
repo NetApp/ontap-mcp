@@ -118,3 +118,37 @@ func TestReplicationQueries(t *testing.T) {
 		})
 	}
 }
+
+func TestSelectReplicationPolicy(t *testing.T) {
+	policy := func(name, scope, svm, policyType string) ReplicationPolicy {
+		p := ReplicationPolicy{Name: name, Type: policyType, Scope: scope}
+		p.SVM.Name = svm
+		return p
+	}
+	clusterPolicy := policy("Mirror", "cluster", "cluster1", "async")
+	svmA := policy("Mirror", "svm", "svmA", "sync")
+	svmB := policy("Mirror", "svm", "svmB", "async")
+
+	tests := []struct {
+		name      string
+		policies  []ReplicationPolicy
+		svm       string
+		want      ReplicationPolicy
+		wantFound bool
+	}{
+		{name: "SVM policy wins over cluster policy", policies: []ReplicationPolicy{clusterPolicy, svmA, svmB}, svm: "svma", want: svmA, wantFound: true},
+		{name: "cluster policy when SVM has none", policies: []ReplicationPolicy{svmA, clusterPolicy}, svm: "svmC", want: clusterPolicy, wantFound: true},
+		{name: "other SVM's policy is not used", policies: []ReplicationPolicy{svmA, svmB}, svm: "svmC"},
+		{name: "no SVM uses cluster policy", policies: []ReplicationPolicy{svmA, clusterPolicy}, want: clusterPolicy, wantFound: true},
+		{name: "no SVM ignores SVM policies", policies: []ReplicationPolicy{svmA, svmB}},
+		{name: "no policies", svm: "svmA"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, found := selectReplicationPolicy(test.policies, test.svm)
+			if found != test.wantFound || got != test.want {
+				t.Fatalf("selectReplicationPolicy() = %+v, %v; want %+v, %v", got, found, test.want, test.wantFound)
+			}
+		})
+	}
+}
