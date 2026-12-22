@@ -97,7 +97,7 @@ type Location struct {
 
 type NAS struct {
 	ExportPolicy NASExportPolicy `json:"export_policy,omitzero"`
-	Path         string          `json:"path,omitzero"`
+	Path         *string         `json:"path,omitempty"` // nil leaves the junction path unchanged; empty string unmounts the volume
 }
 
 type Autosize struct {
@@ -326,7 +326,7 @@ type IscsiService struct {
 type NetworkIPInterface struct {
 	SVM           NameAndUUID `json:"svm,omitzero" jsonschema:"svm name"`
 	IPSpace       NameAndUUID `json:"ipspace,omitzero" jsonschema:"ipspace name"`
-	Name          string      `json:"name" jsonschema:"name of the interface"`
+	Name          string      `json:"name,omitzero" jsonschema:"name of the interface"`
 	Scope         string      `json:"scope,omitzero" jsonschema:"scope"` // enum: cluster, svm
 	IP            IP          `json:"ip,omitzero" jsonschema:"ip address"`
 	Subnet        NameAndUUID `json:"subnet,omitzero" jsonschema:"subnet name"`

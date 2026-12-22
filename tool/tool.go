@@ -37,7 +37,7 @@ type Volume struct {
 	GuaranteeType          string           `json:"guarantee.type,omitzero" jsonschema:"volume space guarantee type (e.g., 'volume' for thick, 'none' for thin)"`
 	SnapshotPolicyName     string           `json:"snapshot_policy.name,omitzero" jsonschema:"snapshot policy name (e.g., 'none')"`
 	SnapshotReservePercent *int             `json:"space.snapshot.reserve_percent,omitzero" jsonschema:"percentage of volume space reserved for snapshots (e.g., 5)"`
-	JunctionPath           string           `json:"nas.path,omitzero" jsonschema:"junction path"`
+	JunctionPath           *string          `json:"nas.path,omitempty" jsonschema:"junction path; omit to leave it unchanged, or pass an empty string to unmount the volume"`
 	NewVolume              string           `json:"new_volume_name,omitzero" jsonschema:"new volume name"`
 	Size                   string           `json:"size,omitzero" jsonschema:"size of the volume (e.g., '100GB', '1TB')"`
 	TieringPolicy          string           `json:"tiering.policy,omitzero" jsonschema:"tiering policy (none, snapshot-only or snapshot_only, auto, all)"`
@@ -68,7 +68,7 @@ type VolumeUpdate struct {
 	Size                   string           `json:"size,omitzero" jsonschema:"size of the volume (e.g., '100GB', '1TB')"`
 	TieringPolicy          string           `json:"tiering.policy,omitzero" jsonschema:"tiering policy (none, snapshot-only or snapshot_only, auto, all)"`
 	State                  string           `json:"state,omitzero" jsonschema:"state of the volume (e.g., 'online', 'offline')"`
-	JunctionPath           string           `json:"nas.path,omitzero" jsonschema:"junction path"`
+	JunctionPath           *string          `json:"nas.path,omitempty" jsonschema:"junction path; omit to leave it unchanged, or pass an empty string to unmount the volume"`
 	ExportPolicy           string           `json:"nas.export_policy.name,omitzero" jsonschema:"nfs export policy name"`
 	Autosize               Autosize         `json:"autosize,omitzero" jsonschema:"autosize"`
 	FilesMaximum           *int             `json:"files.maximum,omitzero" jsonschema:"maximum number of files (inodes) for user-visible data allowed on the volume"`
@@ -431,7 +431,8 @@ type NetworkIPInterfaceModify struct {
 	Operation                string                   `json:"operation" jsonschema:"network IP interface operation type (e.g., update, delete)"`
 	SVM                      string                   `json:"svm_name,omitzero" jsonschema:"SVM name"`
 	Scope                    string                   `json:"scope" jsonschema:"scope of network interface(e.g., 'cluster', 'svm')"`
-	Name                     string                   `json:"name" jsonschema:"name of the interface"`
+	Name                     string                   `json:"name,omitzero" jsonschema:"name of the interface; name or ip.address is required"`
+	IPAddress                string                   `json:"ip.address,omitzero" jsonschema:"IP address of the interface; finds the interface by address when its name is not known"`
 	NetworkIPInterfaceUpdate NetworkIPInterfaceUpdate `json:"network_ip_interface_update,omitzero" jsonschema:"update network IP interface operation"`
 }
 

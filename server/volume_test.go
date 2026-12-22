@@ -30,7 +30,7 @@ func TestNewCreateVolume(t *testing.T) {
 			size:            "100mb",
 			path:            "/volume1",
 			expectedErr:     "",
-			expectedVolJSON: ontap.Volume{SVM: ontap.NameAndUUID{Name: "svm1"}, Name: "volume1", Aggregates: []ontap.NameAndUUID{{Name: "aggr1"}}, Size: 104857600, Nas: ontap.NAS{Path: "/volume1"}},
+			expectedVolJSON: ontap.Volume{SVM: ontap.NameAndUUID{Name: "svm1"}, Name: "volume1", Aggregates: []ontap.NameAndUUID{{Name: "aggr1"}}, Size: 104857600, Nas: ontap.NAS{Path: new("/volume1")}},
 		},
 		{
 			name:            "Normal volume in afx",
@@ -41,7 +41,7 @@ func TestNewCreateVolume(t *testing.T) {
 			size:            "10GB",
 			path:            "/volume2",
 			expectedErr:     "",
-			expectedVolJSON: ontap.Volume{SVM: ontap.NameAndUUID{Name: "svm2"}, Name: "volume2", Size: 10737418240, Nas: ontap.NAS{Path: "/volume2"}},
+			expectedVolJSON: ontap.Volume{SVM: ontap.NameAndUUID{Name: "svm2"}, Name: "volume2", Size: 10737418240, Nas: ontap.NAS{Path: new("/volume2")}},
 		},
 		{
 			name:            "Volume with error in cdot",

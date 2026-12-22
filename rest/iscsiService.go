@@ -121,40 +121,72 @@ func (c *Client) CreateNetworkIPInterface(ctx context.Context, nwInterface ontap
 	return c.checkStatus(statusCode)
 }
 
-func (c *Client) UpdateNetworkIPInterface(ctx context.Context, scope string, interfaceName string, svmName string, nwInterface ontap.NetworkIPInterface) error {
+// NetworkIPInterfaceSelector identifies an existing network IP interface. Name, IPAddress, or both
+// may be set; SVM narrows an svm-scoped lookup.
+type NetworkIPInterfaceSelector struct {
+	Scope     string
+	Name      string
+	SVM       string
+	IPAddress string
+}
+
+func (s NetworkIPInterfaceSelector) String() string {
+	switch {
+	case s.Name == "":
+		return "ip address " + s.IPAddress
+	case s.IPAddress == "":
+		return "name " + s.Name
+	default:
+		return "name " + s.Name + " and ip address " + s.IPAddress
+	}
+}
+
+// lookupNetworkIPInterface returns the UUID of the one interface that matches sel.
+func (c *Client) lookupNetworkIPInterface(ctx context.Context, sel NetworkIPInterfaceSelector) (string, error) {
 	var (
 		statusCode    int
 		interfaceData ontap.GetData
 	)
 
-	responseHeaders := http.Header{}
-
 	params := url.Values{}
-	params.Set("name", interfaceName)
-	params.Set("scope", scope)
-	if svmName != "" {
-		params.Set("svm.name", svmName)
+	if sel.Name != "" {
+		params.Set("name", sel.Name)
+	}
+	if sel.IPAddress != "" {
+		params.Set("ip.address", sel.IPAddress)
+	}
+	params.Set("scope", sel.Scope)
+	if sel.SVM != "" {
+		params.Set("svm.name", sel.SVM)
 	}
 
-	builder := c.baseRequestBuilder(`/api/network/ip/interfaces`, &statusCode, responseHeaders).
+	builder := c.baseRequestBuilder(`/api/network/ip/interfaces`, &statusCode, http.Header{}).
 		Params(params).
 		ToJSON(&interfaceData)
 
-	err := c.buildAndExecuteRequest(ctx, builder)
+	if err := c.buildAndExecuteRequest(ctx, builder); err != nil {
+		return "", err
+	}
 
+	if interfaceData.NumRecords == 0 || len(interfaceData.Records) == 0 {
+		return "", fmt.Errorf("failed to get detail of network interface %s because it does not exist", sel)
+	}
+
+	if interfaceData.NumRecords > 1 {
+		return "", fmt.Errorf("multiple network interfaces found with %s; please specify additional filters", sel)
+	}
+
+	return interfaceData.Records[0].UUID, nil
+}
+
+func (c *Client) UpdateNetworkIPInterface(ctx context.Context, sel NetworkIPInterfaceSelector, nwInterface ontap.NetworkIPInterface) error {
+	uuid, err := c.lookupNetworkIPInterface(ctx, sel)
 	if err != nil {
 		return err
 	}
 
-	if interfaceData.NumRecords == 0 || len(interfaceData.Records) == 0 {
-		return fmt.Errorf("failed to get detail of network interface name %s because it does not exist", interfaceName)
-	}
-
-	if interfaceData.NumRecords > 1 {
-		return fmt.Errorf("multiple network interfaces found with name %s; please specify additional filters", interfaceName)
-	}
-
-	builder = c.baseRequestBuilder(`/api/network/ip/interfaces/`+interfaceData.Records[0].UUID, &statusCode, responseHeaders).
+	var statusCode int
+	builder := c.baseRequestBuilder(`/api/network/ip/interfaces/`+uuid, &statusCode, http.Header{}).
 		BodyJSON(nwInterface).
 		Patch()
 
@@ -165,40 +197,14 @@ func (c *Client) UpdateNetworkIPInterface(ctx context.Context, scope string, int
 	return c.checkStatus(statusCode)
 }
 
-func (c *Client) DeleteNetworkIPInterface(ctx context.Context, scope string, interfaceName string, svmName string) error {
-	var (
-		statusCode    int
-		interfaceData ontap.GetData
-	)
-
-	responseHeaders := http.Header{}
-
-	params := url.Values{}
-	params.Set("name", interfaceName)
-	params.Set("scope", scope)
-	if svmName != "" {
-		params.Set("svm.name", svmName)
-	}
-
-	builder := c.baseRequestBuilder(`/api/network/ip/interfaces`, &statusCode, responseHeaders).
-		Params(params).
-		ToJSON(&interfaceData)
-
-	err := c.buildAndExecuteRequest(ctx, builder)
-
+func (c *Client) DeleteNetworkIPInterface(ctx context.Context, sel NetworkIPInterfaceSelector) error {
+	uuid, err := c.lookupNetworkIPInterface(ctx, sel)
 	if err != nil {
 		return err
 	}
 
-	if interfaceData.NumRecords == 0 || len(interfaceData.Records) == 0 {
-		return fmt.Errorf("failed to get detail of network interface name %s because it does not exist", interfaceName)
-	}
-
-	if interfaceData.NumRecords > 1 {
-		return fmt.Errorf("multiple network interfaces found with name %s; please specify additional filters", interfaceName)
-	}
-
-	builder = c.baseRequestBuilder(`/api/network/ip/interfaces/`+interfaceData.Records[0].UUID, &statusCode, responseHeaders).
+	var statusCode int
+	builder := c.baseRequestBuilder(`/api/network/ip/interfaces/`+uuid, &statusCode, http.Header{}).
 		Delete()
 
 	if err := c.buildAndExecuteRequest(ctx, builder); err != nil {

@@ -120,7 +120,7 @@ const ModifyIscsiService = `Update or delete iSCSI service on a cluster by clust
 const CreateNetworkIPInterface = `Create Network IP interface on a cluster by cluster name.`
 const UpdateNetworkIPInterface = `Update Network IP interface with auto revert enable/disable and service policy name on a cluster by cluster name.`
 const DeleteNetworkIPInterface = `Delete Network IP interface on a cluster by cluster name.`
-const ModifyNetworkIPInterface = `Update or delete Network IP interface on a cluster by cluster name.`
+const ModifyNetworkIPInterface = `Update or delete Network IP interface on a cluster by cluster name. Find the interface by name, by ip.address, or both.`
 
 const CreateNVMeSubsystem = `Create NVMe subsystem on a cluster by cluster name.`
 const UpdateNVMeSubsystem = `Update NVMe subsystem comment on a cluster by cluster name.`
