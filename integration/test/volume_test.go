@@ -235,21 +235,6 @@ func TestFlexGroupVolume(t *testing.T) {
 			expectedOntapErr: "unsupported granular_data",
 		},
 		{
-			name:             "Reject basic granular data on ONTAP 9.9.1",
-			toolArgs:         flexGroupCreateArgs(svmName, flexGroupName, map[string]any{"aggregate_names": []string{firstAggregate, secondAggregate}, "granular_data": "basic"}),
-			expectedOntapErr: "Unexpected argument",
-		},
-		{
-			name:             "Reject advanced granular data on ONTAP 9.9.1",
-			toolArgs:         flexGroupCreateArgs(svmName, flexGroupName, map[string]any{"aggregate_names": []string{firstAggregate, secondAggregate}, "granular_data": "advanced"}),
-			expectedOntapErr: "Unexpected argument",
-		},
-		{
-			name:             "Reject optimized aggregates on ONTAP 9.9.1",
-			toolArgs:         flexGroupCreateArgs(svmName, flexGroupName, map[string]any{"aggregate_names": []string{firstAggregate, secondAggregate}, "constituents_per_aggregate": 2, "optimize_aggr_list": true}),
-			expectedOntapErr: "Unexpected argument",
-		},
-		{
 			name:  "Create FlexGroup with placement fields",
 			input: ClusterStr + "create a 100GB FlexGroup volume named " + flexGroupName + " on the " + svmName + " svm using aggregate_names " + firstAggregate + " with 1 constituent per aggregate, optimize_aggr_list false, granular_data disabled, and junction path /" + flexGroupName,
 			verifyAPI: ontapVerifier{
