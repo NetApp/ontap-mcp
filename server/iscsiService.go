@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/netapp/ontap-mcp/ontap"
+	"github.com/netapp/ontap-mcp/rest"
 	"github.com/netapp/ontap-mcp/tool"
 )
 
@@ -174,7 +175,8 @@ func (a *App) UpdateNetworkIPInterface(ctx context.Context, _ *mcp.CallToolReque
 	}
 	defer a.locks.Unlock(parameters.Cluster)
 
-	networkIPInterfaceUpdate, err := newUpdateNetworkIPInterface(parameters)
+	sel := rest.NetworkIPInterfaceSelector{Scope: parameters.Scope, Name: parameters.Name, SVM: parameters.SVM}
+	networkIPInterfaceUpdate, err := newUpdateNetworkIPInterface(sel, parameters)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -183,7 +185,7 @@ func (a *App) UpdateNetworkIPInterface(ctx context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return errorResult(err), nil, err
 	}
-	err = client.UpdateNetworkIPInterface(ctx, parameters.Scope, parameters.Name, parameters.SVM, networkIPInterfaceUpdate)
+	err = client.UpdateNetworkIPInterface(ctx, sel, networkIPInterfaceUpdate)
 
 	if err != nil {
 		return errorResult(err), nil, err
@@ -204,7 +206,8 @@ func (a *App) DeleteNetworkIPInterface(ctx context.Context, _ *mcp.CallToolReque
 	}
 	defer a.locks.Unlock(parameters.Cluster)
 
-	if err := validateNwInterface(parameters.Name, parameters.Scope, parameters.SVM); err != nil {
+	sel := rest.NetworkIPInterfaceSelector{Scope: parameters.Scope, Name: parameters.Name, SVM: parameters.SVM}
+	if err := validateNwInterface(sel); err != nil {
 		return nil, nil, err
 	}
 
@@ -212,7 +215,7 @@ func (a *App) DeleteNetworkIPInterface(ctx context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return errorResult(err), nil, err
 	}
-	err = client.DeleteNetworkIPInterface(ctx, parameters.Scope, parameters.Name, parameters.SVM)
+	err = client.DeleteNetworkIPInterface(ctx, sel)
 
 	if err != nil {
 		return errorResult(err), nil, err
@@ -233,7 +236,8 @@ func (a *App) ModifyNetworkIPInterface(ctx context.Context, _ *mcp.CallToolReque
 	}
 	defer a.locks.Unlock(parameters.Cluster)
 
-	if err := validateNwInterface(parameters.Name, parameters.Scope, parameters.SVM); err != nil {
+	sel := rest.NetworkIPInterfaceSelector{Scope: parameters.Scope, Name: parameters.Name, SVM: parameters.SVM, IPAddress: parameters.IPAddress}
+	if err := validateNwInterface(sel); err != nil {
 		return nil, nil, err
 	}
 
@@ -244,10 +248,7 @@ func (a *App) ModifyNetworkIPInterface(ctx context.Context, _ *mcp.CallToolReque
 
 	switch parameters.Operation {
 	case "update":
-		networkIPInterfaceUpdate, err := newUpdateNetworkIPInterface(tool.NetworkIPInterface{
-			Name:          parameters.Name,
-			Scope:         parameters.Scope,
-			SVM:           parameters.SVM,
+		networkIPInterfaceUpdate, err := newUpdateNetworkIPInterface(sel, tool.NetworkIPInterface{
 			AutoRevert:    parameters.NetworkIPInterfaceUpdate.AutoRevert,
 			ServicePolicy: parameters.NetworkIPInterfaceUpdate.ServicePolicy,
 		})
@@ -255,14 +256,14 @@ func (a *App) ModifyNetworkIPInterface(ctx context.Context, _ *mcp.CallToolReque
 			return nil, nil, err
 		}
 
-		err = client.UpdateNetworkIPInterface(ctx, parameters.Scope, parameters.Name, parameters.SVM, networkIPInterfaceUpdate)
+		err = client.UpdateNetworkIPInterface(ctx, sel, networkIPInterfaceUpdate)
 		if err != nil {
 			return errorResult(err), nil, err
 		}
 
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Network IP interface updated successfully"}}}, nil, nil
 	case "delete":
-		err = client.DeleteNetworkIPInterface(ctx, parameters.Scope, parameters.Name, parameters.SVM)
+		err = client.DeleteNetworkIPInterface(ctx, sel)
 		if err != nil {
 			return errorResult(err), nil, err
 		}
@@ -357,10 +358,10 @@ func newCreateNetworkIPInterface(in tool.NetworkIPInterface) (ontap.NetworkIPInt
 	return out, nil
 }
 
-func newUpdateNetworkIPInterface(in tool.NetworkIPInterface) (ontap.NetworkIPInterface, error) {
+func newUpdateNetworkIPInterface(sel rest.NetworkIPInterfaceSelector, in tool.NetworkIPInterface) (ontap.NetworkIPInterface, error) {
 	out := ontap.NetworkIPInterface{}
 
-	if err := validateNwInterface(in.Name, in.Scope, in.SVM); err != nil {
+	if err := validateNwInterface(sel); err != nil {
 		return out, err
 	}
 
@@ -380,14 +381,16 @@ func newUpdateNetworkIPInterface(in tool.NetworkIPInterface) (ontap.NetworkIPInt
 	return out, nil
 }
 
-func validateNwInterface(name, scope, svm string) error {
-	if name == "" {
-		return errors.New("network interface name is required")
+// validateNwInterface checks that sel can identify one interface. An IP address is enough on its
+// own; a name lookup of an svm-scoped interface also needs the SVM.
+func validateNwInterface(sel rest.NetworkIPInterfaceSelector) error {
+	if sel.Name == "" && sel.IPAddress == "" {
+		return errors.New("network interface name or ip.address is required")
 	}
-	if scope == "" {
+	if sel.Scope == "" {
 		return errors.New("scope is required")
 	}
-	if scope == "svm" && svm == "" {
+	if sel.Scope == "svm" && sel.SVM == "" && sel.IPAddress == "" {
 		return errors.New("SVM name is required")
 	}
 	return nil

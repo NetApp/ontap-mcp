@@ -382,6 +382,71 @@ func TestIscsiContract(t *testing.T) {
 			wantErr:  true,
 		},
 		{
+			// The integration suite's "Clean svm scope network interface with ip" steps delete by
+			// address, without a name or SVM.
+			name: "delete svm scope interface by IP address",
+			tool: "modify_network_ip_interface",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "delete", "scope": "svm", "ip.address": "10.63.41.117"},
+			ontap: []exchange{
+				{method: http.MethodGet, path: "/api/network/ip/interfaces?ip.address=10.63.41.117&scope=svm",
+					resp: `{"num_records":1,"records":[{"uuid":"lif-uuid"}]}`},
+				{method: http.MethodDelete, path: "/api/network/ip/interfaces/lif-uuid"},
+			},
+			wantText: "Network IP interface deleted successfully",
+		},
+		{
+			name: "delete by IP address also filters by name and SVM when given",
+			tool: "modify_network_ip_interface",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "delete", "scope": "svm", "svm_name": "marketing", "name": "svg1", "ip.address": "10.63.41.117"},
+			ontap: []exchange{
+				{method: http.MethodGet, path: "/api/network/ip/interfaces?ip.address=10.63.41.117&name=svg1&scope=svm&svm.name=marketing",
+					resp: `{"num_records":1,"records":[{"uuid":"lif-uuid"}]}`},
+				{method: http.MethodDelete, path: "/api/network/ip/interfaces/lif-uuid"},
+			},
+			wantText: "Network IP interface deleted successfully",
+		},
+		{
+			// The integration suite's "Clean ... with ip" steps depend on "because it does not exist".
+			name: "delete of missing interface by IP address",
+			tool: "modify_network_ip_interface",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "delete", "scope": "svm", "ip.address": "10.63.41.118"},
+			ontap: []exchange{
+				{method: http.MethodGet, path: "/api/network/ip/interfaces?ip.address=10.63.41.118&scope=svm", resp: `{"num_records":0,"records":[]}`},
+			},
+			wantText: "failed to get detail of network interface ip address 10.63.41.118 because it does not exist",
+			wantErr:  true,
+		},
+		{
+			name: "delete with ambiguous IP address does not delete",
+			tool: "modify_network_ip_interface",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "delete", "scope": "svm", "ip.address": "10.63.41.117"},
+			ontap: []exchange{
+				{method: http.MethodGet, path: "/api/network/ip/interfaces?ip.address=10.63.41.117&scope=svm",
+					resp: `{"num_records":2,"records":[{"uuid":"a"},{"uuid":"b"}]}`},
+			},
+			wantText: "multiple network interfaces found with ip address 10.63.41.117",
+			wantErr:  true,
+		},
+		{
+			name: "update interface found by IP address",
+			tool: "modify_network_ip_interface",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "update", "scope": "svm", "ip.address": "10.63.41.117",
+				"network_ip_interface_update": map[string]any{"service_policy": "default-data-blocks"}},
+			ontap: []exchange{
+				{method: http.MethodGet, path: "/api/network/ip/interfaces?ip.address=10.63.41.117&scope=svm",
+					resp: `{"num_records":1,"records":[{"uuid":"lif-uuid"}]}`},
+				{method: http.MethodPatch, path: "/api/network/ip/interfaces/lif-uuid", body: `{"service_policy":{"name":"default-data-blocks"}}`},
+			},
+			wantText: "Network IP interface updated successfully",
+		},
+		{
+			name:     "modify interface without name or IP address is rejected without calling ONTAP",
+			tool:     "modify_network_ip_interface",
+			args:     map[string]any{"cluster_name": contractCluster, "operation": "delete", "scope": "svm", "svm_name": "marketing"},
+			wantText: "network interface name or ip.address is required",
+			wantErr:  true,
+		},
+		{
 			name:     "delete svm scope interface without SVM is rejected without calling ONTAP",
 			tool:     "modify_network_ip_interface",
 			args:     map[string]any{"cluster_name": contractCluster, "operation": "delete", "name": "svg1", "scope": "svm"},

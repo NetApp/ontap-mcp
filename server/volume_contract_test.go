@@ -174,6 +174,58 @@ func TestVolumeContract(t *testing.T) {
 			wantText: "Volume updated successfully",
 		},
 		{
+			name: "modify brings volume online",
+			tool: "modify_volume",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "update", "svm_name": "marketing", "volume_name": "docs", "volume_update": map[string]any{"state": "online"}},
+			ontap: []exchange{
+				lookupVolume("docs", "vol-uuid"),
+				{method: http.MethodPatch, path: "/api/storage/volumes/vol-uuid", body: `{"state":"online"}`},
+			},
+			wantText: "Volume updated successfully",
+		},
+		{
+			name: "modify mounts volume at junction path",
+			tool: "modify_volume",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "update", "svm_name": "marketing", "volume_name": "docs", "volume_update": map[string]any{"nas.path": "/docsnew"}},
+			ontap: []exchange{
+				lookupVolume("docs", "vol-uuid"),
+				{method: http.MethodPatch, path: "/api/storage/volumes/vol-uuid", body: `{"nas":{"path":"/docsnew"}}`},
+			},
+			wantText: "Volume updated successfully",
+		},
+		{
+			// The integration suite's "update junction path ... to empty" step unmounts the volume.
+			name: "modify with empty junction path unmounts volume",
+			tool: "modify_volume",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "update", "svm_name": "marketing", "volume_name": "docs", "volume_update": map[string]any{"nas.path": ""}},
+			ontap: []exchange{
+				lookupVolume("docs", "vol-uuid"),
+				{method: http.MethodPatch, path: "/api/storage/volumes/vol-uuid", body: `{"nas":{"path":""}}`},
+			},
+			wantText: "Volume updated successfully",
+		},
+		{
+			name: "modify sets snapshot policy to none",
+			tool: "modify_volume",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "update", "svm_name": "marketing", "volume_name": "thick", "volume_update": map[string]any{"snapshot_policy.name": "none"}},
+			ontap: []exchange{
+				lookupVolume("thick", "vol-uuid"),
+				{method: http.MethodPatch, path: "/api/storage/volumes/vol-uuid", body: `{"snapshot_policy":{"name":"none"}}`},
+			},
+			wantText: "Volume updated successfully",
+		},
+		{
+			name: "modify disables compression and deduplication",
+			tool: "modify_volume",
+			args: map[string]any{"cluster_name": contractCluster, "operation": "update", "svm_name": "marketing", "volume_name": "thick",
+				"volume_update": map[string]any{"efficiency": map[string]any{"dedupe": "none", "compression": "none"}}},
+			ontap: []exchange{
+				lookupVolume("thick", "vol-uuid"),
+				{method: http.MethodPatch, path: "/api/storage/volumes/vol-uuid", body: `{"efficiency":{"dedupe":"none","compression":"none"}}`},
+			},
+			wantText: "Volume updated successfully",
+		},
+		{
 			name: "modify enables autogrow",
 			tool: "modify_volume",
 			args: map[string]any{"cluster_name": contractCluster, "operation": "update", "svm_name": "marketing", "volume_name": "docs",

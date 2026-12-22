@@ -190,7 +190,7 @@ func updateVolumeValidation(in tool.VolumeUpdate) (ontap.Volume, error) {
 		hasUpdate = true
 	}
 
-	if in.JunctionPath != "" {
+	if in.JunctionPath != nil {
 		out.Nas.Path = in.JunctionPath
 		hasUpdate = true
 	}
@@ -425,7 +425,9 @@ func newCreateVolume(in tool.VolumeCreate, remote ontap.Remote) (ontap.Volume, e
 			ExportPolicy: ontap.NASExportPolicy{
 				Name: in.ExportPolicy,
 			},
-			Path: in.JunctionPath,
+		}
+		if in.JunctionPath != "" {
+			out.Nas.Path = &in.JunctionPath
 		}
 	}
 
@@ -523,7 +525,7 @@ func newUpdateVolume(in tool.Volume) (ontap.Volume, error) {
 		hasUpdate = true
 	}
 
-	if in.JunctionPath != "" {
+	if in.JunctionPath != nil {
 		out.Nas.Path = in.JunctionPath
 		hasUpdate = true
 	}
