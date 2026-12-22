@@ -21,6 +21,8 @@ func TestFlexGroupVolumeContract(t *testing.T) {
 		afx   = `{"name":"contract-cluster","uuid":"c-uuid","version":{"full":"NetApp Release 9.17.1","generation":9,"major":17,"minor":1},"san_optimized":false,"disaggregated":true}`
 		asar2 = `{"name":"contract-cluster","uuid":"c-uuid","version":{"full":"NetApp Release 9.17.1","generation":9,"major":17,"minor":1},"san_optimized":true,"disaggregated":true}`
 		asa   = `{"name":"contract-cluster","uuid":"c-uuid","version":{"full":"NetApp Release 9.16.1","generation":9,"major":16,"minor":1},"san_optimized":true,"disaggregated":false}`
+		// The integration cluster runs ONTAP 9.9.1, which predates granular_data and optimize_aggregates.
+		v991 = `{"name":"contract-cluster","uuid":"c-uuid","version":{"full":"NetApp Release 9.9.1P9X3","generation":9,"major":9,"minor":1},"san_optimized":false}`
 	)
 	cluster := func(resp string) exchange {
 		return exchange{method: http.MethodGet, path: "/api/cluster?fields=*", resp: resp}
@@ -91,16 +93,42 @@ func TestFlexGroupVolumeContract(t *testing.T) {
 		},
 		{
 			// ONTAP 9.9.1 has no granular_data; the integration suite expects this rejection.
-			name: "create surfaces ONTAP unexpected argument",
+			name: "ONTAP 9.9.1 rejects basic granular data",
 			args: args(map[string]any{"aggregate_names": bothAggrs, "granular_data": "basic"}),
 			ontap: []exchange{
-				cluster(cdot),
+				cluster(v991),
 				{method: http.MethodPost, path: "/api/storage/volumes", status: http.StatusBadRequest,
 					body: `{"svm":{"name":"fgmarketing"},"name":"fgdocs","style":"flexgroup","size":` + size + `,
 						"aggregates":[{"name":"harvest_vc_aggr"},{"name":"umeng_aff300_aggr1"}],"granular_data":true,"granular_data_mode":"basic"}`,
 					resp: `{"error":{"message":"Unexpected argument \"granular_data\".","code":"262179"}}`},
 			},
 			wantText: `Unexpected argument "granular_data".`,
+			wantErr:  true,
+		},
+		{
+			name: "ONTAP 9.9.1 rejects advanced granular data",
+			args: args(map[string]any{"aggregate_names": bothAggrs, "granular_data": "advanced"}),
+			ontap: []exchange{
+				cluster(v991),
+				{method: http.MethodPost, path: "/api/storage/volumes", status: http.StatusBadRequest,
+					body: `{"svm":{"name":"fgmarketing"},"name":"fgdocs","style":"flexgroup","size":` + size + `,
+						"aggregates":[{"name":"harvest_vc_aggr"},{"name":"umeng_aff300_aggr1"}],"granular_data":true,"granular_data_mode":"advanced"}`,
+					resp: `{"error":{"message":"Unexpected argument \"granular_data\".","code":"262179"}}`},
+			},
+			wantText: `Unexpected argument "granular_data".`,
+			wantErr:  true,
+		},
+		{
+			name: "ONTAP 9.9.1 rejects optimized aggregates",
+			args: args(map[string]any{"aggregate_names": bothAggrs, "constituents_per_aggregate": 2, "optimize_aggr_list": true}),
+			ontap: []exchange{
+				cluster(v991),
+				{method: http.MethodPost, path: "/api/storage/volumes", status: http.StatusBadRequest,
+					body: `{"svm":{"name":"fgmarketing"},"name":"fgdocs","style":"flexgroup","size":` + size + `,
+						"aggregates":[{"name":"harvest_vc_aggr"},{"name":"umeng_aff300_aggr1"}],"constituents_per_aggregate":2,"optimize_aggregates":true}`,
+					resp: `{"error":{"message":"Unexpected argument \"optimize_aggregates\".","code":"262179"}}`},
+			},
+			wantText: `Unexpected argument "optimize_aggregates".`,
 			wantErr:  true,
 		},
 		{
